@@ -1,0 +1,46 @@
+# systemd service for the LibreCellar server, run by granian.
+#
+# Assumes the project in /opt/librecellar (set up with `uv sync --no-dev`), data in
+# /var/lib/librecellar and a system user "librecellar":
+#
+#   useradd --system --home-dir /var/lib/librecellar --create-home librecellar
+#   cp contrib/librecellar.service /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now librecellar
+#
+# The server listens on localhost only; put a reverse proxy with HTTPS in front of it
+# (see README.md).
+
+[Unit]
+Description=LibreCellar server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=librecellar
+Group=librecellar
+WorkingDirectory=/opt/librecellar
+Environment=DATABASE_URL=sqlite:////var/lib/librecellar/librecellar.db
+Environment=LIBRECELLAR_IMAGE_DIR=/var/lib/librecellar/images
+# Optional settings, see config.yaml_sample
+#Environment=LIBRECELLAR_CONFIG=/etc/librecellar/config.yaml
+# One worker: SQLite and the database migrations at startup expect a single process
+ExecStart=/opt/librecellar/.venv/bin/granian --interface asgi --host 127.0.0.1 --port 8000 --workers 1 main:app
+Restart=on-failure
+RestartSec=5
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/librecellar
+
+[Install]
+WantedBy=multi-user.target

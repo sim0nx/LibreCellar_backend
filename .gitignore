@@ -1,0 +1,16 @@
+*.db
+
+.idea/
+.venv
+__pycache__
+node_modules
+node_venv
+.vscode/
+# Uploaded bottle pictures (LIBRECELLAR_IMAGE_DIR default)
+data/
+.pytest_cache/
+
+# Local settings and deployment (samples: config.yaml_sample, alembic.ini_sample)
+*.yaml
+alembic.ini
+deploy.sh

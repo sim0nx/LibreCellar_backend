@@ -1,0 +1,44 @@
+[project]
+name = "librecellar-server"
+version = "1.2.0"
+description = "Self-hosted server and web app for LibreCellar, the open source wine cellar manager"
+readme = "README.md"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Georges Toth", email = "georges@trypill.org" }
+]
+keywords = ["wine", "cellar", "inventory", "self-hosted", "fastapi"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Framework :: FastAPI",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+]
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi~=0.141",
+    "sqlalchemy~=2.1",
+    "uvicorn",
+    "python-multipart",
+    "alembic>=1.20.0",
+    "argon2-cffi>=25.1.0",
+    "email-validator>=2.3.0",
+    "pyyaml>=6.0",
+    "granian>=2.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.1",
+    "mypy>=2.4.0",
+    "nodeenv>=1.11.0",
+    "prek>=0.5.5",
+    "pytest>=9.1.1",
+    "ruff>=0.17.1",
+]
+
+[project.urls]
+"Android app" = "https://github.com/sim0nx/LibreCellar"
