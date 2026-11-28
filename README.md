@@ -155,7 +155,7 @@ The frontend lives in `frontend/` (Vue 3, TypeScript, Vite, Vue Router, Pinia, V
 
 ```bash
 uv sync
-uv run nodeenv --node=24.22.0 --prebuilt frontend/node_venv   # Node.js 24 LTS, once
+uv run nodeenv --node=26.13.1 --prebuilt frontend/node_venv   # Node.js 26 LTS, once
 cd frontend
 source node_venv/bin/activate
 npm install
