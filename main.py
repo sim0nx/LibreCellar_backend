@@ -827,6 +827,13 @@ def _get_image(db: Session, filename: str, user: UserModel, *, write: bool) -> I
 
 
 # --- Web app (single-page app built into frontend/dist) ---
+# Vite names everything under assets/ after its content, so a new build gets new names: those files
+# may be cached for good. index.html (and the other, small files) must be fetched again every time,
+# or browsers keep loading an old build after a deploy.
+CACHE_FOREVER = {'Cache-Control': 'public, max-age=31536000, immutable'}
+CACHE_REVALIDATE = {'Cache-Control': 'no-cache'}
+
+
 @app.get('/{path:path}', include_in_schema=False)
 def web_app(path: str) -> FileResponse:
   """Serves the built web app; unknown paths get index.html so client-side routes work."""
@@ -834,8 +841,9 @@ def web_app(path: str) -> FileResponse:
     raise HTTPException(status_code=404, detail='Not found')
   candidate = (FRONTEND_DIST / path).resolve()
   if path and candidate.is_file() and candidate.is_relative_to(FRONTEND_DIST.resolve()):
-    return FileResponse(candidate)
-  return FileResponse(FRONTEND_DIST / 'index.html')
+    fingerprinted = candidate.is_relative_to((FRONTEND_DIST / 'assets').resolve())
+    return FileResponse(candidate, headers=CACHE_FOREVER if fingerprinted else CACHE_REVALIDATE)
+  return FileResponse(FRONTEND_DIST / 'index.html', headers=CACHE_REVALIDATE)
 
 
 # ==============================================================================

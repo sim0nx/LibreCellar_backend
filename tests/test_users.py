@@ -211,6 +211,19 @@ def test_spa_is_served_with_history_fallback(client: TestClient, tmp_path: Path)
   assert client.get('/../main.py').text == '<div id=app></div>'
 
 
+def test_spa_cache_headers(client: TestClient, tmp_path: Path) -> None:
+  dist = tmp_path / 'dist'
+  (dist / 'assets').mkdir(parents=True)
+  (dist / 'index.html').write_text('<div id=app></div>')
+  (dist / 'favicon.ico').write_bytes(b'icon')
+  (dist / 'assets' / 'index-AbC123.js').write_text('console.log(1)')
+  # index.html (also as the fallback for app routes) and unhashed files: always revalidated
+  for path in ('/', '/cellar', '/favicon.ico'):
+    assert client.get(path).headers['cache-control'] == 'no-cache'
+  # Content-hashed build files: cached for good
+  assert client.get('/assets/index-AbC123.js').headers['cache-control'] == 'public, max-age=31536000, immutable'
+
+
 def test_grape_list_defaults_edit_and_reset(client: TestClient) -> None:
   defaults = client.get('/api/me/grapes', auth=auth('bob')).json()
   assert {'name': 'Merlot', 'color': 'RED'} in defaults
