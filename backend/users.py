@@ -1,9 +1,12 @@
+# SPDX-FileCopyrightText: 2026 Georges Toth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """User profile (any user) and user administration (admins)."""
 
 import shutil
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from backend.access import default_owner, resolve_owner
@@ -11,282 +14,277 @@ from backend.auth import authenticate, current_token, require_admin, revoke_sess
 from backend.config import IMAGE_DIR
 from backend.database import get_db
 from backend.models import (
-    AccountDeletion,
-    AdminUserUpdate,
-    AdminUserView,
-    CellarLocationModel,
-    CollectionShareModel,
-    DefaultCollectionUpdate,
-    GrapeModel,
-    ImageModel,
-    PasswordChange,
-    PasswordReset,
-    ProfileUpdate,
-    SupplierModel,
-    UserCreate,
-    UserInfo,
-    UserModel,
-    UserSessionModel,
-    UserStats,
-    WineModel,
+  AccountDeletion,
+  AdminUserUpdate,
+  AdminUserView,
+  CellarLocationModel,
+  CollectionShareModel,
+  DefaultCollectionUpdate,
+  GrapeModel,
+  ImageModel,
+  PasswordChange,
+  PasswordReset,
+  ProfileUpdate,
+  SupplierModel,
+  UserCreate,
+  UserInfo,
+  UserModel,
+  UserSessionModel,
+  UserStats,
+  WineModel,
 )
 from backend.security import hash_password, verify_password
 
-profile_router = APIRouter(prefix="/api/me", tags=["profile"])
-admin_router = APIRouter(prefix="/api/admin/users", tags=["admin"])
+profile_router = APIRouter(prefix='/api/me', tags=['profile'])
+admin_router = APIRouter(prefix='/api/admin/users', tags=['admin'])
 
 
 def profile_of(db: Session, user: UserModel) -> UserInfo:
-    return UserInfo(
-        username=user.username,
-        is_admin=user.is_admin,
-        default_collection=default_owner(db, user).username,
-        first_name=user.first_name,
-        last_name=user.last_name,
-        email=user.email,
-        created_at=user.created_at,
-        last_activity_at=user.last_activity_at,
-    )
+  """The profile of `user` as returned by the API.
+
+  Args:
+    db: Database session.
+    user: The user.
+
+  Returns:
+    The user's profile, including their current default collection.
+  """
+  return UserInfo(
+    username=user.username,
+    is_admin=user.is_admin,
+    default_collection=default_owner(db, user).username,
+    first_name=user.first_name,
+    last_name=user.last_name,
+    email=user.email,
+    created_at=user.created_at,
+    last_activity_at=user.last_activity_at,
+  )
 
 
 def delete_user_and_data(db: Session, user: UserModel) -> None:
-    """Delete a user and everything that belongs to them: collection, pictures, shares, logins."""
-    for model in (
-        WineModel,
-        CellarLocationModel,
-        SupplierModel,
-        ImageModel,
-        GrapeModel,
-    ):
-        db.execute(model.__table__.delete().where(model.owner_id == user.id))
-    db.execute(
-        CollectionShareModel.__table__.delete().where(
-            (CollectionShareModel.owner_id == user.id)
-            | (CollectionShareModel.grantee_id == user.id)
-        )
-    )
-    db.execute(
-        UserSessionModel.__table__.delete().where(UserSessionModel.user_id == user.id)
-    )
-    db.execute(
-        update(UserModel)
-        .where(UserModel.default_owner_id == user.id)
-        .values(default_owner_id=None)
-    )
-    user_id = user.id
-    db.delete(user)
-    db.commit()
-    shutil.rmtree(IMAGE_DIR / str(user_id), ignore_errors=True)
+  """Delete a user and everything that belongs to them: collection, pictures, shares, logins."""
+  for model in (
+    WineModel,
+    CellarLocationModel,
+    SupplierModel,
+    ImageModel,
+    GrapeModel,
+  ):
+    db.execute(delete(model).where(model.owner_id == user.id))
+  db.execute(delete(CollectionShareModel).where((CollectionShareModel.owner_id == user.id) | (CollectionShareModel.grantee_id == user.id)))
+  db.execute(delete(UserSessionModel).where(UserSessionModel.user_id == user.id))
+  db.execute(update(UserModel).where(UserModel.default_owner_id == user.id).values(default_owner_id=None))
+  user_id = user.id
+  db.delete(user)
+  db.commit()
+  shutil.rmtree(IMAGE_DIR / str(user_id), ignore_errors=True)
 
 
 def _other_active_admins(db: Session, user: UserModel) -> int:
-    return db.scalar(
-        select(func.count())
-        .select_from(UserModel)
-        .where(
-            UserModel.is_admin.is_(True),
-            UserModel.is_active.is_(True),
-            UserModel.id != user.id,
-        )
+  return db.scalar(  # type: ignore[return-value]  # COUNT(*) is never NULL
+    select(func.count())
+    .select_from(UserModel)
+    .where(
+      UserModel.is_admin.is_(True),
+      UserModel.is_active.is_(True),
+      UserModel.id != user.id,
     )
+  )
 
 
 def _require_other_admin(db: Session, user: UserModel, action: str) -> None:
-    """There must always be at least one active admin."""
-    if user.is_admin and user.is_active and _other_active_admins(db, user) == 0:
-        raise HTTPException(
-            status_code=400, detail=f"Cannot {action} the last active administrator"
-        )
+  """There must always be at least one active admin."""
+  if user.is_admin and user.is_active and _other_active_admins(db, user) == 0:
+    raise HTTPException(status_code=400, detail=f'Cannot {action} the last active administrator')
 
 
 def _get_user(db: Session, username: str) -> UserModel:
-    user = db.scalar(select(UserModel).where(UserModel.username == username))
-    if user is None:
-        raise HTTPException(status_code=404, detail="User not found")
-    return user
+  user = db.scalar(select(UserModel).where(UserModel.username == username))
+  if user is None:
+    raise HTTPException(status_code=404, detail='User not found')
+  return user
 
 
 def _stats(db: Session, user_id: int) -> UserStats:
-    def count(model) -> int:
-        return db.scalar(
-            select(func.count()).select_from(model).where(model.owner_id == user_id)
-        )
+  def count(model: type[WineModel | CellarLocationModel | SupplierModel]) -> int:
+    return db.scalar(  # type: ignore[return-value]  # COUNT(*) is never NULL
+      select(func.count()).select_from(model).where(model.owner_id == user_id)
+    )
 
-    bottles = db.scalar(
-        select(func.coalesce(func.sum(WineModel.quantity), 0)).where(
-            WineModel.owner_id == user_id
-        )
-    )
-    return UserStats(
-        wines=count(WineModel),
-        bottles=bottles,
-        racks=count(CellarLocationModel),
-        merchants=count(SupplierModel),
-    )
+  bottles = db.scalar(select(func.coalesce(func.sum(WineModel.quantity), 0)).where(WineModel.owner_id == user_id))
+  return UserStats(
+    wines=count(WineModel),
+    bottles=bottles or 0,
+    racks=count(CellarLocationModel),
+    merchants=count(SupplierModel),
+  )
 
 
 def _admin_view(db: Session, user: UserModel) -> AdminUserView:
-    return AdminUserView(
-        username=user.username,
-        first_name=user.first_name,
-        last_name=user.last_name,
-        email=user.email,
-        is_admin=user.is_admin,
-        is_active=user.is_active,
-        created_at=user.created_at,
-        last_activity_at=user.last_activity_at,
-        stats=_stats(db, user.id),
-    )
+  return AdminUserView(
+    username=user.username,
+    first_name=user.first_name,
+    last_name=user.last_name,
+    email=user.email,
+    is_admin=user.is_admin,
+    is_active=user.is_active,
+    created_at=user.created_at,
+    last_activity_at=user.last_activity_at,
+    stats=_stats(db, user.id),
+  )
 
 
 # --- Own profile ---
-@profile_router.get("", response_model=UserInfo)
-def get_me(user: UserModel = Depends(authenticate), db: Session = Depends(get_db)):
-    return profile_of(db, user)
+@profile_router.get('')
+def get_me(user: Annotated[UserModel, Depends(authenticate)], db: Annotated[Session, Depends(get_db)]) -> UserInfo:
+  """The own profile."""
+  return profile_of(db, user)
 
 
-@profile_router.put("", response_model=UserInfo)
+@profile_router.put('')
 def update_me(
-    req: ProfileUpdate,
-    user: UserModel = Depends(authenticate),
-    db: Session = Depends(get_db),
-):
-    user.first_name = req.first_name or None
-    user.last_name = req.last_name or None
-    user.email = str(req.email) if req.email else None
-    db.commit()
-    return profile_of(db, user)
+  req: ProfileUpdate,
+  user: Annotated[UserModel, Depends(authenticate)],
+  db: Annotated[Session, Depends(get_db)],
+) -> UserInfo:
+  """Change the own name and e-mail address."""
+  user.first_name = req.first_name or None
+  user.last_name = req.last_name or None
+  user.email = str(req.email) if req.email else None
+  db.commit()
+  return profile_of(db, user)
 
 
-@profile_router.put("/default-collection", response_model=UserInfo)
+@profile_router.put('/default-collection')
 def set_default_collection(
-    req: DefaultCollectionUpdate,
-    user: UserModel = Depends(authenticate),
-    db: Session = Depends(get_db),
-):
-    """Choose the collection new entries go to, e.g. a household collection shared read/write."""
-    target = resolve_owner(db, user, req.owner, write=True)
-    user.default_owner_id = None if target.id == user.id else target.id
-    db.commit()
-    return profile_of(db, user)
+  req: DefaultCollectionUpdate,
+  user: Annotated[UserModel, Depends(authenticate)],
+  db: Annotated[Session, Depends(get_db)],
+) -> UserInfo:
+  """Choose the collection new entries go to, e.g. a household collection shared read/write."""
+  target = resolve_owner(db, user, req.owner, write=True)
+  user.default_owner_id = None if target.id == user.id else target.id
+  db.commit()
+  return profile_of(db, user)
 
 
-@profile_router.put("/password", status_code=204)
+@profile_router.put('/password', status_code=204)
 def change_password(
-    req: PasswordChange,
-    request: Request,
-    user: UserModel = Depends(authenticate),
-    db: Session = Depends(get_db),
-):
-    if not verify_password(req.current_password, user.password_hash):
-        raise HTTPException(status_code=400, detail="Current password is incorrect")
-    user.password_hash = hash_password(req.new_password)
-    # Other web logins end; this one stays (the Android app must use the new password)
-    revoke_sessions(db, user.id, keep_token=current_token(request))
-    db.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+  req: PasswordChange,
+  request: Request,
+  user: Annotated[UserModel, Depends(authenticate)],
+  db: Annotated[Session, Depends(get_db)],
+) -> Response:
+  """Change the own password; requires the current one."""
+  if not verify_password(req.current_password, user.password_hash):
+    raise HTTPException(status_code=400, detail='Current password is incorrect')
+  user.password_hash = hash_password(req.new_password)
+  # Other web logins end; this one stays (the Android app must use the new password)
+  revoke_sessions(db, user.id, keep_token=current_token(request))
+  db.commit()
+  return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@profile_router.delete("", status_code=204)
+@profile_router.delete('', status_code=204)
 def delete_me(
-    req: AccountDeletion,
-    user: UserModel = Depends(authenticate),
-    db: Session = Depends(get_db),
-):
-    """Delete the own account and everything related to it. Requires the current password."""
-    if not verify_password(req.password, user.password_hash):
-        raise HTTPException(status_code=400, detail="Password is incorrect")
-    _require_other_admin(db, user, "delete")
-    delete_user_and_data(db, user)
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+  req: AccountDeletion,
+  user: Annotated[UserModel, Depends(authenticate)],
+  db: Annotated[Session, Depends(get_db)],
+) -> Response:
+  """Delete the own account and everything related to it. Requires the current password."""
+  if not verify_password(req.password, user.password_hash):
+    raise HTTPException(status_code=400, detail='Password is incorrect')
+  _require_other_admin(db, user, 'delete')
+  delete_user_and_data(db, user)
+  return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 # --- User administration ---
-@admin_router.get("", response_model=list[AdminUserView])
-def list_users(
-    _admin: UserModel = Depends(require_admin), db: Session = Depends(get_db)
-):
-    users = db.scalars(select(UserModel).order_by(UserModel.username)).all()
-    return [_admin_view(db, u) for u in users]
+@admin_router.get('')
+def list_users(_admin: Annotated[UserModel, Depends(require_admin)], db: Annotated[Session, Depends(get_db)]) -> list[AdminUserView]:
+  """All users, with the size of their collections."""
+  users = db.scalars(select(UserModel).order_by(UserModel.username)).all()
+  return [_admin_view(db, u) for u in users]
 
 
-@admin_router.post("", response_model=AdminUserView, status_code=201)
+@admin_router.post('', status_code=201)
 def create_user(
-    req: UserCreate,
-    _admin: UserModel = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    if db.scalar(select(UserModel).where(UserModel.username == req.username)):
-        raise HTTPException(status_code=409, detail="Username already exists")
-    new_user = UserModel(
-        username=req.username,
-        password_hash=hash_password(req.password),
-        is_admin=req.is_admin,
-        first_name=req.first_name or None,
-        last_name=req.last_name or None,
-        email=str(req.email) if req.email else None,
-    )
-    db.add(new_user)
-    db.commit()
-    return _admin_view(db, new_user)
+  req: UserCreate,
+  _admin: Annotated[UserModel, Depends(require_admin)],
+  db: Annotated[Session, Depends(get_db)],
+) -> AdminUserView:
+  """Create a user."""
+  if db.scalar(select(UserModel).where(UserModel.username == req.username)):
+    raise HTTPException(status_code=409, detail='Username already exists')
+  new_user = UserModel(
+    username=req.username,
+    password_hash=hash_password(req.password),
+    is_admin=req.is_admin,
+    first_name=req.first_name or None,
+    last_name=req.last_name or None,
+    email=str(req.email) if req.email else None,
+  )
+  db.add(new_user)
+  db.commit()
+  return _admin_view(db, new_user)
 
 
-@admin_router.get("/{username}", response_model=AdminUserView)
+@admin_router.get('/{username}')
 def get_user(
-    username: str,
-    _admin: UserModel = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    return _admin_view(db, _get_user(db, username))
+  username: str,
+  _admin: Annotated[UserModel, Depends(require_admin)],
+  db: Annotated[Session, Depends(get_db)],
+) -> AdminUserView:
+  """A single user."""
+  return _admin_view(db, _get_user(db, username))
 
 
-@admin_router.put("/{username}", response_model=AdminUserView)
+@admin_router.put('/{username}')
 def update_user(
-    username: str,
-    req: AdminUserUpdate,
-    _admin: UserModel = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    target = _get_user(db, username)
-    if not req.is_admin or not req.is_active:
-        _require_other_admin(db, target, "demote or deactivate")
-    target.first_name = req.first_name or None
-    target.last_name = req.last_name or None
-    target.email = str(req.email) if req.email else None
-    target.is_admin = req.is_admin
-    if target.is_active and not req.is_active:
-        revoke_sessions(db, target.id)
-    target.is_active = req.is_active
-    db.commit()
-    return _admin_view(db, target)
-
-
-@admin_router.put("/{username}/password", status_code=204)
-def reset_password(
-    username: str,
-    req: PasswordReset,
-    _admin: UserModel = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    """Set a new password chosen by the admin; the user's web logins end."""
-    target = _get_user(db, username)
-    target.password_hash = hash_password(req.new_password)
+  username: str,
+  req: AdminUserUpdate,
+  _admin: Annotated[UserModel, Depends(require_admin)],
+  db: Annotated[Session, Depends(get_db)],
+) -> AdminUserView:
+  """Change a user's profile, admin rights and active state; deactivating ends their web logins."""
+  target = _get_user(db, username)
+  if not req.is_admin or not req.is_active:
+    _require_other_admin(db, target, 'demote or deactivate')
+  target.first_name = req.first_name or None
+  target.last_name = req.last_name or None
+  target.email = str(req.email) if req.email else None
+  target.is_admin = req.is_admin
+  if target.is_active and not req.is_active:
     revoke_sessions(db, target.id)
-    db.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+  target.is_active = req.is_active
+  db.commit()
+  return _admin_view(db, target)
 
 
-@admin_router.delete("/{username}", status_code=204)
+@admin_router.put('/{username}/password', status_code=204)
+def reset_password(
+  username: str,
+  req: PasswordReset,
+  _admin: Annotated[UserModel, Depends(require_admin)],
+  db: Annotated[Session, Depends(get_db)],
+) -> Response:
+  """Set a new password chosen by the admin; the user's web logins end."""
+  target = _get_user(db, username)
+  target.password_hash = hash_password(req.new_password)
+  revoke_sessions(db, target.id)
+  db.commit()
+  return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@admin_router.delete('/{username}', status_code=204)
 def delete_user(
-    username: str,
-    admin: UserModel = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    """Deletes the user together with their whole collection."""
-    target = _get_user(db, username)
-    if target.id == admin.id:
-        raise HTTPException(
-            status_code=400, detail="Delete your own account from your profile"
-        )
-    delete_user_and_data(db, target)
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+  username: str,
+  admin: Annotated[UserModel, Depends(require_admin)],
+  db: Annotated[Session, Depends(get_db)],
+) -> Response:
+  """Deletes the user together with their whole collection."""
+  target = _get_user(db, username)
+  if target.id == admin.id:
+    raise HTTPException(status_code=400, detail='Delete your own account from your profile')
+  delete_user_and_data(db, target)
+  return Response(status_code=status.HTTP_204_NO_CONTENT)

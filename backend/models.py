@@ -1,337 +1,349 @@
+# SPDX-FileCopyrightText: 2026 Georges Toth
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Database tables (SQLAlchemy) and API schemas (Pydantic)."""
+
 import enum
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, overload
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field
 from sqlalchemy import (
-    Boolean,
-    DateTime,
-    Enum,
-    Float,
-    ForeignKey,
-    Integer,
-    MetaData,
-    String,
-    Text,
-    UniqueConstraint,
+  Boolean,
+  DateTime,
+  Enum,
+  Float,
+  ForeignKey,
+  Integer,
+  MetaData,
+  String,
+  Text,
+  UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 # Explicit constraint names so Alembic migrations (incl. SQLite batch mode) are deterministic
 NAMING_CONVENTION = {
-    "ix": "ix_%(column_0_label)s",
-    "uq": "uq_%(table_name)s_%(column_0_name)s",
-    "ck": "ck_%(table_name)s_%(constraint_name)s",
-    "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
-    "pk": "pk_%(table_name)s",
+  'ix': 'ix_%(column_0_label)s',
+  'uq': 'uq_%(table_name)s_%(column_0_name)s',
+  'ck': 'ck_%(table_name)s_%(constraint_name)s',
+  'fk': 'fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s',
+  'pk': 'pk_%(table_name)s',
 }
 
 
 class Base(DeclarativeBase):
-    metadata = MetaData(naming_convention=NAMING_CONVENTION)
+  """Declarative base of all tables, with deterministic constraint names."""
+
+  metadata = MetaData(naming_convention=NAMING_CONVENTION)
 
 
 def utcnow() -> datetime:
-    return datetime.now(UTC)
+  """The current time in UTC (column default)."""
+  return datetime.now(UTC)
 
 
 class SharePermission(enum.StrEnum):
-    READ = "read"
-    WRITE = "write"
+  """Access level a collection owner grants to another user."""
+
+  READ = 'read'
+  WRITE = 'write'
 
 
 # ==============================================================================
 # 2. SQLAlchemy 2.1+ Models
 # ==============================================================================
 class UserModel(Base):
-    __tablename__ = "users"
+  """A user account; owns one collection (wines, cellar locations, merchants, pictures)."""
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    username: Mapped[str] = mapped_column(
-        String(64), unique=True, index=True, nullable=False
-    )
-    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
-    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    # Collection that receives new entries (e.g. a household collection shared read/write);
-    # NULL means the user's own collection
-    default_owner_id: Mapped[int | None] = mapped_column(
-        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
-    )
-    first_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    last_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    email: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    # Set automatically (UTC)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, nullable=False
-    )
-    last_activity_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+  __tablename__ = 'users'
+
+  id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+  username: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+  password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+  is_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+  is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+  # Collection that receives new entries (e.g. a household collection shared read/write);
+  # NULL means the user's own collection
+  default_owner_id: Mapped[int | None] = mapped_column(ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+  first_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+  last_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+  email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+  # Set automatically (UTC)
+  created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+  last_activity_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class UserSessionModel(Base):
-    """A login of the web app; the client holds a random token, only its SHA-256 is stored."""
+  """A login of the web app; the client holds a random token, only its SHA-256 is stored."""
 
-    __tablename__ = "user_sessions"
+  __tablename__ = 'user_sessions'
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
-    )
-    token_hash: Mapped[str] = mapped_column(
-        String(64), unique=True, index=True, nullable=False
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, nullable=False
-    )
-    expires_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False
-    )
+  id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+  user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True, nullable=False)
+  token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+  created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+  expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class CollectionShareModel(Base):
-    """Grants `grantee` access to the whole collection (wines, cellar grid, merchants) of `owner`."""
+  """Grants `grantee` access to the whole collection (wines, cellar grid, merchants) of `owner`."""
 
-    __tablename__ = "collection_shares"
-    __table_args__ = (UniqueConstraint("owner_id", "grantee_id"),)
+  __tablename__ = 'collection_shares'
+  __table_args__ = (UniqueConstraint('owner_id', 'grantee_id'),)
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    owner_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
-    )
-    grantee_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
-    )
-    permission: Mapped[SharePermission] = mapped_column(
-        Enum(
-            SharePermission,
-            name="share_permission",
-            native_enum=False,
-            values_callable=lambda e: [m.value for m in e],
-        ),
-        nullable=False,
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, nullable=False
-    )
+  id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+  owner_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True, nullable=False)
+  grantee_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True, nullable=False)
+  permission: Mapped[SharePermission] = mapped_column(
+    Enum(
+      SharePermission,
+      name='share_permission',
+      native_enum=False,
+      values_callable=lambda e: [m.value for m in e],
+    ),
+    nullable=False,
+  )
+  created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class ImageModel(Base):
-    __tablename__ = "images"
+  """An uploaded bottle picture, stored under IMAGE_DIR/<owner id>/<filename>."""
 
-    filename: Mapped[str] = mapped_column(String(128), primary_key=True)
-    owner_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
-    )
-    uploaded_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, nullable=False
-    )
+  __tablename__ = 'images'
+
+  filename: Mapped[str] = mapped_column(String(128), primary_key=True)
+  owner_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True, nullable=False)
+  uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class WineModel(Base):
-    __tablename__ = "wines"
+  """A wine in a collection; `quantity` bottles, optionally placed in a cellar slot."""
 
-    id: Mapped[str] = mapped_column(String(64), primary_key=True, index=True)
-    owner_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
-    )
-    name: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
-    vintage: Mapped[int] = mapped_column(Integer, nullable=False)
-    country: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    region: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    varietal: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    producer: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    wine_type: Mapped[str] = mapped_column(String(32), default="RED")
-    purchase_date: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    alcohol_percent: Mapped[float | None] = mapped_column(Float, nullable=True)
-    size: Mapped[str] = mapped_column(String(32), default="0.75L")
-    tasting_rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    comments: Mapped[str | None] = mapped_column(Text, nullable=True)
-    purchase_price: Mapped[float | None] = mapped_column(Float, nullable=True)
-    # ISO 4217 code of purchase_price, e.g. "EUR"
-    currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
-    purchase_location: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    photo_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
-    # Optional second picture: the back label
-    photo_back_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
-    barcode: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
-    price_tier: Mapped[str] = mapped_column(String(32), default="NORMAL")
-    quantity: Mapped[int] = mapped_column(Integer, default=1)
-    location_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    slot_row: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    slot_column: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    slot_label: Mapped[str | None] = mapped_column(String(64), nullable=True)
+  __tablename__ = 'wines'
+
+  id: Mapped[str] = mapped_column(String(64), primary_key=True, index=True)
+  owner_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True, nullable=False)
+  name: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
+  vintage: Mapped[int] = mapped_column(Integer, nullable=False)
+  country: Mapped[str | None] = mapped_column(String(100), nullable=True)
+  region: Mapped[str | None] = mapped_column(String(100), nullable=True)
+  varietal: Mapped[str | None] = mapped_column(String(100), nullable=True)
+  producer: Mapped[str | None] = mapped_column(String(255), nullable=True)
+  wine_type: Mapped[str] = mapped_column(String(32), default='RED')
+  purchase_date: Mapped[str | None] = mapped_column(String(32), nullable=True)
+  alcohol_percent: Mapped[float | None] = mapped_column(Float, nullable=True)
+  size: Mapped[str] = mapped_column(String(32), default='0.75L')
+  tasting_rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
+  comments: Mapped[str | None] = mapped_column(Text, nullable=True)
+  purchase_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+  # ISO 4217 code of purchase_price, e.g. "EUR"
+  currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
+  purchase_location: Mapped[str | None] = mapped_column(String(255), nullable=True)
+  photo_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+  # Optional second picture: the back label
+  photo_back_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+  barcode: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+  price_tier: Mapped[str] = mapped_column(String(32), default='NORMAL')
+  quantity: Mapped[int] = mapped_column(Integer, default=1)
+  location_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+  slot_row: Mapped[int | None] = mapped_column(Integer, nullable=True)
+  slot_column: Mapped[int | None] = mapped_column(Integer, nullable=True)
+  slot_label: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class CellarLocationModel(Base):
-    __tablename__ = "cellar_locations"
+  """A cellar rack: a grid of `rows` x `columns` slots."""
 
-    id: Mapped[str] = mapped_column(String(64), primary_key=True, index=True)
-    owner_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
-    )
-    name: Mapped[str] = mapped_column(String(255), nullable=False)
-    rows: Mapped[int] = mapped_column(Integer, nullable=False)
-    columns: Mapped[int] = mapped_column(Integer, nullable=False)
-    description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    temperature_celsius: Mapped[float | None] = mapped_column(Float, nullable=True)
-    humidity_percent: Mapped[float | None] = mapped_column(Float, nullable=True)
-    color_hex: Mapped[str] = mapped_column(String(16), default="#58111A")
+  __tablename__ = 'cellar_locations'
+
+  id: Mapped[str] = mapped_column(String(64), primary_key=True, index=True)
+  owner_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True, nullable=False)
+  name: Mapped[str] = mapped_column(String(255), nullable=False)
+  rows: Mapped[int] = mapped_column(Integer, nullable=False)
+  columns: Mapped[int] = mapped_column(Integer, nullable=False)
+  description: Mapped[str | None] = mapped_column(Text, nullable=True)
+  temperature_celsius: Mapped[float | None] = mapped_column(Float, nullable=True)
+  humidity_percent: Mapped[float | None] = mapped_column(Float, nullable=True)
+  color_hex: Mapped[str] = mapped_column(String(16), default='#58111A')
 
 
 class SupplierModel(Base):
-    __tablename__ = "suppliers"
+  """A merchant where wines are bought."""
 
-    id: Mapped[str] = mapped_column(String(64), primary_key=True, index=True)
-    owner_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
-    )
-    name: Mapped[str] = mapped_column(String(255), nullable=False)
-    contact_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    email: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    website: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    city: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    country: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
-    type: Mapped[str] = mapped_column(
-        String(64),
-        nullable=False,
-        default="Wine Merchant",
-        server_default="Wine Merchant",
-    )
-    date_added: Mapped[str | None] = mapped_column(String(32), nullable=True)
+  __tablename__ = 'suppliers'
+
+  id: Mapped[str] = mapped_column(String(64), primary_key=True, index=True)
+  owner_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True, nullable=False)
+  name: Mapped[str] = mapped_column(String(255), nullable=False)
+  contact_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+  email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+  phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+  website: Mapped[str | None] = mapped_column(String(255), nullable=True)
+  city: Mapped[str | None] = mapped_column(String(100), nullable=True)
+  country: Mapped[str | None] = mapped_column(String(100), nullable=True)
+  notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+  type: Mapped[str] = mapped_column(
+    String(64),
+    nullable=False,
+    default='Wine Merchant',
+    server_default='Wine Merchant',
+  )
+  date_added: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
 class GrapeModel(Base):
-    """A grape variety of a user's own list (suggested when entering wines)."""
+  """A grape variety of a user's own list (suggested when entering wines)."""
 
-    __tablename__ = "grapes"
-    __table_args__ = (UniqueConstraint("owner_id", "name"),)
+  __tablename__ = 'grapes'
+  __table_args__ = (UniqueConstraint('owner_id', 'name'),)
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    owner_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
-    )
-    name: Mapped[str] = mapped_column(String(100), nullable=False)
-    color: Mapped[str] = mapped_column(String(8), nullable=False)  # "RED" or "WHITE"
+  id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+  owner_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True, nullable=False)
+  name: Mapped[str] = mapped_column(String(100), nullable=False)
+  color: Mapped[str] = mapped_column(String(8), nullable=False)  # "RED" or "WHITE"
 
 
 # ==============================================================================
 # 3. Pydantic 2.14+ Schemas
 # ==============================================================================
 class Wine(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+  """A wine as sent and received by the API."""
 
-    id: str
-    name: str
-    vintage: int
-    country: str | None = None
-    region: str | None = None
-    varietal: str | None = None
-    producer: str | None = None
-    wine_type: str = "RED"
-    purchase_date: str | None = None
-    alcohol_percent: float | None = None
-    size: str = "0.75L"
-    tasting_rating: int | None = None
-    comments: str | None = None
-    purchase_price: float | None = None
-    # ISO 4217 code of purchase_price, e.g. "EUR"; None for entries saved before currencies existed
-    currency: str | None = Field(None, pattern=r"^[A-Z]{3}$")
-    purchase_location: str | None = None
-    photo_url: str | None = None
-    photo_back_url: str | None = None
-    barcode: str | None = None
-    price_tier: str = "NORMAL"
-    quantity: int = 1
-    location_id: str | None = None
-    slot_row: int | None = None
-    slot_column: int | None = None
-    slot_label: str | None = None
+  model_config = ConfigDict(from_attributes=True)
+
+  id: str
+  name: str
+  vintage: int
+  country: str | None = None
+  region: str | None = None
+  varietal: str | None = None
+  producer: str | None = None
+  wine_type: str = 'RED'
+  purchase_date: str | None = None
+  alcohol_percent: float | None = None
+  size: str = '0.75L'
+  tasting_rating: int | None = None
+  comments: str | None = None
+  purchase_price: float | None = None
+  # ISO 4217 code of purchase_price, e.g. "EUR"; None for entries saved before currencies existed
+  currency: str | None = Field(None, pattern=r'^[A-Z]{3}$')
+  purchase_location: str | None = None
+  photo_url: str | None = None
+  photo_back_url: str | None = None
+  barcode: str | None = None
+  price_tier: str = 'NORMAL'
+  quantity: int = 1
+  location_id: str | None = None
+  slot_row: int | None = None
+  slot_column: int | None = None
+  slot_label: str | None = None
 
 
 class CellarLocation(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+  """A cellar rack as sent and received by the API."""
 
-    id: str
-    name: str
-    rows: int
-    columns: int
-    description: str | None = None
-    temperature_celsius: float | None = None
-    humidity_percent: float | None = None
-    color_hex: str = "#58111A"
+  model_config = ConfigDict(from_attributes=True)
+
+  id: str
+  name: str
+  rows: int
+  columns: int
+  description: str | None = None
+  temperature_celsius: float | None = None
+  humidity_percent: float | None = None
+  color_hex: str = '#58111A'
 
 
 class Supplier(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+  """A merchant as sent and received by the API."""
 
-    id: str
-    name: str
-    contact_name: str | None = None
-    email: str | None = None
-    phone: str | None = None
-    website: str | None = None
-    city: str | None = None
-    country: str | None = None
-    notes: str | None = None
-    type: str = Field("Wine Merchant", max_length=64)
-    # ISO date (yyyy-MM-dd); set to today when a merchant is created without one
-    date_added: str | None = None
+  model_config = ConfigDict(from_attributes=True)
+
+  id: str
+  name: str
+  contact_name: str | None = None
+  email: str | None = None
+  phone: str | None = None
+  website: str | None = None
+  city: str | None = None
+  country: str | None = None
+  notes: str | None = None
+  type: str = Field('Wine Merchant', max_length=64)
+  # ISO date (yyyy-MM-dd); set to today when a merchant is created without one
+  date_added: str | None = None
 
 
 class AssignSlotRequest(BaseModel):
-    wine_id: str
-    location_id: str | None = None  # None removes the wine from its rack
-    slot_row: int | None = None
-    slot_column: int | None = None
+  """Place a wine in a rack slot, or take it out of its rack."""
+
+  wine_id: str
+  location_id: str | None = None  # None removes the wine from its rack
+  slot_row: int | None = None
+  slot_column: int | None = None
 
 
 class InventoryChangeResponse(BaseModel):
-    wine_id: str
-    previous_quantity: int
-    remaining_quantity: int
-    message: str
+  """Result of adding bottles of a wine."""
+
+  wine_id: str
+  previous_quantity: int
+  remaining_quantity: int
+  message: str
 
 
 class DecrementInventoryResponse(BaseModel):
-    wine_id: str
-    previous_quantity: int
-    remaining_quantity: int
-    message: str
+  """Result of taking a bottle of a wine."""
+
+  wine_id: str
+  previous_quantity: int
+  remaining_quantity: int
+  message: str
 
 
 class ImageUploadResponse(BaseModel):
-    filename: str
-    url: str
+  """A stored bottle picture: its file name and the URL to fetch it."""
+
+  filename: str
+  url: str
 
 
 class SharedAccessInfo(BaseModel):
-    """Added to every returned wine, location and merchant."""
+  """Added to every returned wine, location and merchant."""
 
-    owner: str  # username of the collection owner
-    access: str  # "owner", "write" or "read"
+  owner: str  # username of the collection owner
+  access: str  # "owner", "write" or "read"
 
 
 class WineOut(Wine, SharedAccessInfo):
-    pass
+  """A wine together with the collection it belongs to."""
 
 
 class CellarLocationOut(CellarLocation, SharedAccessInfo):
-    pass
+  """A cellar rack together with the collection it belongs to."""
 
 
 class SupplierOut(Supplier, SharedAccessInfo):
-    pass
+  """A merchant together with the collection it belongs to."""
 
 
+@overload
+def as_utc(value: datetime) -> datetime: ...
+@overload
+def as_utc(value: None) -> None: ...
 def as_utc(value: datetime | None) -> datetime | None:
-    """SQLite drops time zones; all stored datetimes are UTC."""
-    if value is not None and value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value
+  """Mark a naive datetime as UTC.
+
+  SQLite drops time zones; all stored datetimes are UTC.
+
+  Args:
+    value: A datetime read from the database, or None.
+
+  Returns:
+    `value` with UTC as time zone if it had none, else unchanged.
+  """
+  if value is not None and value.tzinfo is None:
+    return value.replace(tzinfo=UTC)
+  return value
 
 
 UtcDatetime = Annotated[datetime, AfterValidator(as_utc)]
@@ -340,110 +352,136 @@ NameField = Annotated[str | None, Field(default=None, max_length=100)]
 
 
 class UserInfo(BaseModel):
-    """The authenticated user's profile."""
+  """The authenticated user's profile."""
 
-    username: str
-    is_admin: bool
-    # Owner username of the collection new entries go to
-    default_collection: str | None = None
-    first_name: str | None = None
-    last_name: str | None = None
-    email: str | None = None
-    created_at: UtcDatetime | None = None
-    last_activity_at: UtcDatetime | None = None
+  username: str
+  is_admin: bool
+  # Owner username of the collection new entries go to
+  default_collection: str | None = None
+  first_name: str | None = None
+  last_name: str | None = None
+  email: str | None = None
+  created_at: UtcDatetime | None = None
+  last_activity_at: UtcDatetime | None = None
 
 
 class ProfileUpdate(BaseModel):
-    first_name: NameField
-    last_name: NameField
-    email: EmailStr | None = None
+  """Changes to the own profile."""
+
+  first_name: NameField
+  last_name: NameField
+  email: EmailStr | None = None
 
 
 class AccountDeletion(BaseModel):
-    password: str  # confirms deleting the account and everything in it
+  """Request to delete the own account."""
+
+  password: str  # confirms deleting the account and everything in it
 
 
 class LoginRequest(BaseModel):
-    username: str
-    password: str
+  """Web app login credentials."""
+
+  username: str
+  password: str
 
 
 class LoginResponse(BaseModel):
-    token: str
-    expires_at: UtcDatetime
-    user: UserInfo
+  """A new web app session: bearer token, its expiry and the user profile."""
+
+  token: str
+  expires_at: UtcDatetime
+  user: UserInfo
 
 
 class UserStats(BaseModel):
-    wines: int
-    bottles: int
-    racks: int
-    merchants: int
+  """Size of a user's collection, shown in user administration."""
+
+  wines: int
+  bottles: int
+  racks: int
+  merchants: int
 
 
 class AdminUserView(BaseModel):
-    username: str
-    first_name: str | None = None
-    last_name: str | None = None
-    email: str | None = None
-    is_admin: bool
-    is_active: bool
-    created_at: UtcDatetime
-    last_activity_at: UtcDatetime | None = None
-    stats: UserStats
+  """A user as shown in user administration."""
+
+  username: str
+  first_name: str | None = None
+  last_name: str | None = None
+  email: str | None = None
+  is_admin: bool
+  is_active: bool
+  created_at: UtcDatetime
+  last_activity_at: UtcDatetime | None = None
+  stats: UserStats
 
 
 class AdminUserUpdate(BaseModel):
-    first_name: NameField
-    last_name: NameField
-    email: EmailStr | None = None
-    is_admin: bool
-    is_active: bool
+  """Changes an admin makes to a user."""
+
+  first_name: NameField
+  last_name: NameField
+  email: EmailStr | None = None
+  is_admin: bool
+  is_active: bool
 
 
 class PasswordReset(BaseModel):
-    new_password: str = Field(min_length=8)
+  """A new password set by an admin."""
+
+  new_password: str = Field(min_length=8)
 
 
 class DefaultCollectionUpdate(BaseModel):
-    owner: str | None = None  # None or own username: the user's own collection
+  """Choice of the collection that receives new entries."""
+
+  owner: str | None = None  # None or own username: the user's own collection
 
 
 class UserCreate(BaseModel):
-    username: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.@-]+$")
-    password: str = Field(min_length=8)
-    is_admin: bool = False
-    first_name: NameField
-    last_name: NameField
-    email: EmailStr | None = None
+  """A new user created by an admin."""
+
+  username: str = Field(min_length=1, max_length=64, pattern=r'^[A-Za-z0-9_.@-]+$')
+  password: str = Field(min_length=8)
+  is_admin: bool = False
+  first_name: NameField
+  last_name: NameField
+  email: EmailStr | None = None
 
 
 class PasswordChange(BaseModel):
-    current_password: str
-    new_password: str = Field(min_length=8)
+  """Change of the own password."""
+
+  current_password: str
+  new_password: str = Field(min_length=8)
 
 
 class ShareUpdate(BaseModel):
-    permission: SharePermission
+  """New access level of an existing share."""
+
+  permission: SharePermission
 
 
 class Share(BaseModel):
-    """An outgoing grant: `username` may access the current user's collection."""
+  """An outgoing grant: `username` may access the current user's collection."""
 
-    username: str
-    permission: SharePermission
-    created_at: datetime
+  username: str
+  permission: SharePermission
+  created_at: datetime
 
 
 class Collection(BaseModel):
-    """A collection the current user can access; pass `owner` as query param to select it."""
+  """A collection the current user can access; pass `owner` as query param to select it."""
 
-    owner: str
-    permission: str  # "owner", "write" or "read"
+  owner: str
+  permission: str  # "owner", "write" or "read"
 
 
 class Grape(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+  """A grape variety in the user's list."""
 
-    name: str = Field(min_length=1, max_length=100)
-    color: Literal["RED", "WHITE"]
+  model_config = ConfigDict(from_attributes=True)
+
+  name: str = Field(min_length=1, max_length=100)
+  color: Literal['RED', 'WHITE']

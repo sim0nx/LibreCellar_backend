@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Georges Toth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Collection ownership and sharing rules.
 
 Every wine, cellar location, merchant and image belongs to exactly one user (its owner).
@@ -15,77 +17,76 @@ from sqlalchemy.orm import Session
 
 from backend.models import CollectionShareModel, SharePermission, UserModel
 
-OWNER = "owner"
+OWNER = 'owner'
 
 
 @dataclass(frozen=True)
 class Access:
-    owner: str  # username of the collection owner
-    permission: str  # "owner", "write" or "read"
+  """A user's access to one collection."""
 
-    @property
-    def writable(self) -> bool:
-        return self.permission != SharePermission.READ.value
+  owner: str  # username of the collection owner
+  permission: str  # "owner", "write" or "read"
+
+  @property
+  def writable(self) -> bool:
+    """Whether entries in this collection may be changed."""
+    return self.permission != SharePermission.READ.value
 
 
 def access_map(db: Session, user: UserModel) -> dict[int, Access]:
-    """All collections visible to `user`, keyed by owner id (including the user's own)."""
-    rows = db.execute(
-        select(UserModel.id, UserModel.username, CollectionShareModel.permission)
-        .join(CollectionShareModel, CollectionShareModel.owner_id == UserModel.id)
-        .where(CollectionShareModel.grantee_id == user.id)
-    ).all()
-    result = {owner_id: Access(name, perm.value) for owner_id, name, perm in rows}
-    result[user.id] = Access(user.username, OWNER)
-    return result
+  """All collections visible to `user`, keyed by owner id (including the user's own)."""
+  rows = db.execute(
+    select(UserModel.id, UserModel.username, CollectionShareModel.permission)
+    .join(CollectionShareModel, CollectionShareModel.owner_id == UserModel.id)
+    .where(CollectionShareModel.grantee_id == user.id)
+  ).all()
+  result = {owner_id: Access(name, perm.value) for owner_id, name, perm in rows}
+  result[user.id] = Access(user.username, OWNER)
+  return result
 
 
 def permission_on(db: Session, user: UserModel, owner_id: int) -> str | None:
-    """Return "owner", "write", "read" or None if `user` cannot access `owner_id`'s collection."""
-    if user.id == owner_id:
-        return OWNER
-    share = db.scalar(
-        select(CollectionShareModel).where(
-            CollectionShareModel.owner_id == owner_id,
-            CollectionShareModel.grantee_id == user.id,
-        )
+  """Return "owner", "write", "read" or None if `user` cannot access `owner_id`'s collection."""
+  if user.id == owner_id:
+    return OWNER
+  share = db.scalar(
+    select(CollectionShareModel).where(
+      CollectionShareModel.owner_id == owner_id,
+      CollectionShareModel.grantee_id == user.id,
     )
-    return share.permission.value if share else None
+  )
+  return share.permission.value if share else None
 
 
-def require_access(
-    db: Session, user: UserModel, owner_id: int, write: bool, not_found: str
-) -> None:
-    """Raise 404 if the collection is not visible to `user`, 403 if it is read-only."""
-    perm = permission_on(db, user, owner_id)
-    if perm is None:
-        # Do not reveal that the object exists in someone else's collection
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=not_found)
-    if write and perm == SharePermission.READ.value:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Read-only access to this collection",
-        )
+def require_access(db: Session, user: UserModel, owner_id: int, *, write: bool, not_found: str) -> None:
+  """Raise 404 if the collection is not visible to `user`, 403 if it is read-only."""
+  perm = permission_on(db, user, owner_id)
+  if perm is None:
+    # Do not reveal that the object exists in someone else's collection
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=not_found)
+  if write and perm == SharePermission.READ.value:
+    raise HTTPException(
+      status_code=status.HTTP_403_FORBIDDEN,
+      detail='Read-only access to this collection',
+    )
 
 
-def resolve_owner(
-    db: Session, user: UserModel, owner: str | None, write: bool
-) -> UserModel:
-    """Resolve an explicit `owner` query parameter (username) to the collection owner."""
-    if not owner or owner == user.username:
-        return user
-    owner_user = db.scalar(select(UserModel).where(UserModel.username == owner))
-    if owner_user is None:
-        raise HTTPException(status_code=404, detail="Collection not found")
-    require_access(db, user, owner_user.id, write, not_found="Collection not found")
-    return owner_user
+def resolve_owner(db: Session, user: UserModel, owner: str | None, *, write: bool) -> UserModel:
+  """Resolve an explicit `owner` query parameter (username) to the collection owner."""
+  if not owner or owner == user.username:
+    return user
+  owner_user = db.scalar(select(UserModel).where(UserModel.username == owner))
+  if owner_user is None:
+    raise HTTPException(status_code=404, detail='Collection not found')
+  require_access(db, user, owner_user.id, write=write, not_found='Collection not found')
+  return owner_user
 
 
 def default_owner(db: Session, user: UserModel) -> UserModel:
-    """Collection that receives new entries: the user's chosen default if still writable, else their own."""
-    if user.default_owner_id is None or user.default_owner_id == user.id:
-        return user
-    perm = permission_on(db, user, user.default_owner_id)
-    if perm is None or perm == SharePermission.READ.value:
-        return user
-    return db.get(UserModel, user.default_owner_id) or user
+  """Collection that receives new entries: the user's chosen default if still writable, else their own."""
+  if user.default_owner_id is None or user.default_owner_id == user.id:
+    return user
+  perm = permission_on(db, user, user.default_owner_id)
+  if perm is None or perm == SharePermission.READ.value:
+    return user
+  return db.get(UserModel, user.default_owner_id) or user

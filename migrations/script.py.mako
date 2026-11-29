@@ -1,4 +1,6 @@
-"""${message}
+# SPDX-FileCopyrightText: ${create_date.year} Georges Toth
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""${message}.
 
 Revision ID: ${up_revision}
 Revises: ${down_revision | comma,n}
@@ -18,8 +20,10 @@ depends_on: str | Sequence[str] | None = ${repr(depends_on)}
 
 
 def upgrade() -> None:
-    ${upgrades if upgrades else "pass"}
+  """Apply this revision."""
+  ${upgrades if upgrades else "pass"}
 
 
 def downgrade() -> None:
-    ${downgrades if downgrades else "pass"}
+  """Revert this revision."""
+  ${downgrades if downgrades else "pass"}

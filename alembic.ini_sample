@@ -8,7 +8,10 @@ path_separator = os
 file_template = %%(rev)s_%%(slug)s
 
 [post_write_hooks]
-hooks = ruff
+hooks = ruff_fix, ruff
+ruff_fix.type = exec
+ruff_fix.executable = %(here)s/.venv/bin/ruff
+ruff_fix.options = check --fix --exit-zero --quiet REVISION_SCRIPT_FILENAME
 ruff.type = exec
 ruff.executable = %(here)s/.venv/bin/ruff
 ruff.options = format REVISION_SCRIPT_FILENAME
