@@ -408,3 +408,55 @@ def test_upload_size_limit(client: TestClient) -> None:
 
   assert upload(MAX_UPLOAD_BYTES).status_code == 200
   assert upload(MAX_UPLOAD_BYTES + 1).status_code == 413
+
+
+def test_default_rack(client: TestClient) -> None:
+  me = client.get('/api/me', auth=auth('alice')).json()
+  assert me['default_location'] is None
+
+  client.post('/api/cellar/locations', json=LOC, auth=auth('alice'))
+  client.post('/api/cellar/locations', json={**LOC, 'id': 'l2', 'name': 'Rack B'}, auth=auth('alice'))
+  r = client.put('/api/me/default-location', json={'location_id': 'l1'}, auth=auth('alice'))
+  assert r.status_code == 200
+  assert r.json()['default_location'] == 'l1'
+  assert client.get('/api/me', auth=auth('alice')).json()['default_location'] == 'l1'
+
+  # Unknown or someone else's (not shared) rack: not found, the choice stays
+  assert client.put('/api/me/default-location', json={'location_id': 'nope'}, auth=auth('alice')).status_code == 404
+  assert client.put('/api/me/default-location', json={'location_id': 'l1'}, auth=auth('bob')).status_code == 404
+  assert client.get('/api/me', auth=auth('alice')).json()['default_location'] == 'l1'
+
+  # A shared rack (read-only is enough) can be bob's default until the share ends
+  client.put('/api/shares/bob', json={'permission': 'read'}, auth=auth('alice'))
+  r = client.put('/api/me/default-location', json={'location_id': 'l2'}, auth=auth('bob'))
+  assert r.json()['default_location'] == 'l2'
+  client.delete('/api/shares/bob', auth=auth('alice'))
+  assert client.get('/api/me', auth=auth('bob')).json()['default_location'] is None
+
+  # Deleting the rack clears it; null clears the choice
+  client.delete('/api/cellar/locations/l1', auth=auth('alice'))
+  assert client.get('/api/me', auth=auth('alice')).json()['default_location'] is None
+  r = client.put('/api/me/default-location', json={'location_id': 'l2'}, auth=auth('alice'))
+  assert r.json()['default_location'] == 'l2'
+  r = client.put('/api/me/default-location', json={'location_id': None}, auth=auth('alice'))
+  assert r.json()['default_location'] is None
+  # The Android app leaves out nulls: an empty body clears the choice too
+  client.put('/api/me/default-location', json={'location_id': 'l2'}, auth=auth('alice'))
+  r = client.put('/api/me/default-location', json={}, auth=auth('alice'))
+  assert r.json()['default_location'] is None
+
+
+def test_health_reports_versions(client: TestClient) -> None:
+  import tomllib
+
+  from backend import API_VERSION, __version__
+
+  pyproject = tomllib.loads((Path(__file__).parent.parent / 'pyproject.toml').read_text(encoding='utf-8'))
+  assert __version__ == pyproject['project']['version']
+  assert client.get('/api/health').json() == {
+    'status': 'ok',
+    'app': 'LibreCellar Server',
+    'version': __version__,
+    'api_version': API_VERSION,
+  }
+  assert client.get('/openapi.json').json()['info']['version'] == __version__

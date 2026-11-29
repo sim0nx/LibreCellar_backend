@@ -26,9 +26,10 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from backend import API_VERSION, __version__
 from backend.access import (
   OWNER,
   Access,
@@ -91,7 +92,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 # ==============================================================================
 app = FastAPI(
   title='LibreCellar API',
-  version='1.2.0',
+  version=__version__,
   description='Backend API for the LibreCellar Android and web apps',
   lifespan=lifespan,
 )
@@ -316,9 +317,13 @@ def _save[S: BaseModel](db: Session, user: UserModel, row: OwnedModel, schema: t
 
 # --- System Health ---
 @app.get('/api/health')
-def health() -> dict[str, str]:
-  """Liveness check; needs no login."""
-  return {'status': 'ok', 'app': 'LibreCellar Server'}
+def health() -> dict[str, str | int]:
+  """Liveness check and server version; needs no login.
+
+  The Android app compares `api_version` with the level it was built for and stays read-only
+  on any mismatch.
+  """
+  return {'status': 'ok', 'app': 'LibreCellar Server', 'version': __version__, 'api_version': API_VERSION}
 
 
 # --- Collections ---
@@ -654,6 +659,8 @@ def delete_location(id: str, user: Annotated[UserModel, Depends(authenticate)], 
   )
   for wine in db.scalars(select(WineModel).where(WineModel.location_id == id)):
     _clear_slot(wine)
+  # Nobody keeps a deleted rack as their default
+  db.execute(update(UserModel).where(UserModel.default_location_id == id).values(default_location_id=None))
   db.delete(existing)
   db.commit()
   return Response(status_code=status.HTTP_204_NO_CONTENT)

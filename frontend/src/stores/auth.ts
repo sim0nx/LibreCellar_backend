@@ -42,6 +42,11 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = await profileApi.me()
   }
 
+  /** Chooses the rack the cellar opens with; null clears the choice. */
+  async function setDefaultLocation(locationId: string | null) {
+    user.value = await profileApi.setDefaultLocation(locationId)
+  }
+
   function forget() {
     setToken(null)
     token.value = null
@@ -56,5 +61,17 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  return { user, token, isLoggedIn, isAdmin, displayName, login, restore, refresh, forget, logout }
+  return {
+    user,
+    token,
+    isLoggedIn,
+    isAdmin,
+    displayName,
+    login,
+    restore,
+    refresh,
+    setDefaultLocation,
+    forget,
+    logout,
+  }
 })

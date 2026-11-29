@@ -43,6 +43,8 @@ export const profileApi = {
     api<void>('/api/me', { method: 'DELETE', body: { password } }),
   setDefaultCollection: (owner: string | null) =>
     api<UserInfo>('/api/me/default-collection', { method: 'PUT', body: { owner } }),
+  setDefaultLocation: (location_id: string | null) =>
+    api<UserInfo>('/api/me/default-location', { method: 'PUT', body: { location_id } }),
 }
 
 export const grapesApi = {

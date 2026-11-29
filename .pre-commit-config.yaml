@@ -1,0 +1,35 @@
+# prek (dev dependency) runs these before every commit: `uv run prek install` once, or
+# `uv run prek run --all-files` by hand. All hooks use the project's own tools via uv; --locked
+# makes them fail instead of silently updating uv.lock when it is out of date.
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check (ALL rules)
+        entry: uv run --locked ruff check --fix --force-exclude
+        language: system
+        files: (\.pyi?|^pyproject\.toml)$
+      - id: ruff-format
+        name: ruff format
+        entry: uv run --locked ruff format --force-exclude
+        language: system
+        types_or: [python, pyi]
+      - id: mypy
+        name: mypy (strict)
+        # Checks all files configured in pyproject.toml, not just the changed ones
+        entry: uv run --locked mypy
+        language: system
+        files: (\.pyi?|^pyproject\.toml)$
+        pass_filenames: false
+      - id: version-match
+        name: server version in sync (pyproject.toml / backend/__init__.py / uv.lock)
+        entry: uv run --locked python scripts/check_version.py
+        language: system
+        files: ^(pyproject\.toml|uv\.lock|backend/__init__\.py|scripts/check_version\.py)$
+        pass_filenames: false
+      - id: uv-lock
+        name: uv.lock in sync with pyproject.toml
+        entry: uv lock --check
+        language: system
+        files: ^(pyproject\.toml|uv\.lock)$
+        pass_filenames: false

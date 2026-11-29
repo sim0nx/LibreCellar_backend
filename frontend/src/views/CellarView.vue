@@ -6,27 +6,54 @@ import type { Wine } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import RackFormDialog from '@/components/RackFormDialog.vue'
 import SharedBadge from '@/components/SharedBadge.vue'
+import { useAuthStore } from '@/stores/auth'
 import { useCellarStore } from '@/stores/cellar'
 import { useNotifyStore } from '@/stores/notify'
 import { formatDecimal } from '@/utils/format'
 import { WINE_TYPE_COLORS } from '@/utils/labels'
 
+const auth = useAuthStore()
 const cellar = useCellarStore()
 const notify = useNotifyStore()
 const router = useRouter()
 
 onMounted(() => cellar.ensureLoaded())
 
+const defaultRackId = computed(() => auth.user?.default_location ?? null)
+/** The racks, the default one first. */
+const racks = computed(() => {
+  const all = cellar.racks
+  const first = all.find((r) => r.id === defaultRackId.value)
+  return first ? [first, ...all.filter((r) => r !== first)] : all
+})
+
+// The rack picked stays selected; the default rack (else the first one) when none is or it is gone
 const selectedId = ref<string | null>(null)
 watch(
-  () => cellar.racks,
-  (racks) => {
-    if (!racks.some((r) => r.id === selectedId.value)) selectedId.value = racks[0]?.id ?? null
+  racks,
+  (list) => {
+    if (!list.some((r) => r.id === selectedId.value)) selectedId.value = list[0]?.id ?? null
   },
   { immediate: true },
 )
 const rack = computed(() => (selectedId.value ? cellar.racksById.get(selectedId.value) : undefined))
 const readOnly = computed(() => rack.value?.access === 'read')
+const isDefaultRack = computed(() => !!rack.value && rack.value.id === defaultRackId.value)
+
+async function toggleDefaultRack() {
+  if (!rack.value) return
+  const name = rack.value.name
+  try {
+    await auth.setDefaultLocation(isDefaultRack.value ? null : rack.value.id)
+    notify.info(
+      isDefaultRack.value
+        ? `${name} is now the default rack`
+        : `${name} is no longer the default rack`,
+    )
+  } catch (err) {
+    notify.error(err, 'Changing the default rack failed')
+  }
+}
 
 const winesInRack = computed(() => cellar.wines.filter((w) => w.location_id === rack.value?.id))
 /** Wines per slot ("row:col"); a slot can hold several wines. */
@@ -159,9 +186,16 @@ const bottlesInRack = computed(() => bottles(winesInRack.value))
 
     <template v-else>
       <v-chip-group v-model="selectedId" mandatory selected-class="text-primary" class="mb-2">
-        <v-chip v-for="r in cellar.racks" :key="r.id" :value="r.id" variant="outlined" filter>
+        <v-chip v-for="r in racks" :key="r.id" :value="r.id" variant="outlined" filter>
           <v-icon icon="mdi-circle" :color="r.color_hex" size="x-small" class="mr-1" />
           {{ r.name }}
+          <v-icon
+            v-if="r.id === defaultRackId"
+            icon="mdi-star"
+            size="x-small"
+            class="ml-1"
+            aria-label="Default rack"
+          />
           <SharedBadge :entry="r" icon-only class="ml-1" />
         </v-chip>
       </v-chip-group>
@@ -182,6 +216,20 @@ const bottlesInRack = computed(() => bottles(winesInRack.value))
             >
           </v-card-subtitle>
           <template #append>
+            <v-btn
+              :icon="isDefaultRack ? 'mdi-star' : 'mdi-star-outline'"
+              variant="text"
+              :color="isDefaultRack ? 'primary' : undefined"
+              :aria-label="
+                isDefaultRack ? 'Default rack (tap to unset)' : 'Make this the default rack'
+              "
+              :title="
+                isDefaultRack
+                  ? 'Default rack: the cellar opens with it'
+                  : 'Open the cellar with this rack'
+              "
+              @click="toggleDefaultRack"
+            />
             <SharedBadge v-if="readOnly" :entry="rack" />
             <template v-else>
               <v-btn

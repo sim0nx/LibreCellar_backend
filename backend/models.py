@@ -65,6 +65,9 @@ class UserModel(Base):
   # Collection that receives new entries (e.g. a household collection shared read/write);
   # NULL means the user's own collection
   default_owner_id: Mapped[int | None] = mapped_column(ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+  # Cellar rack the apps show first (own or shared); NULL: none chosen. No foreign key: a rack
+  # that is gone or no longer visible to the user simply counts as none
+  default_location_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
   first_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
   last_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
   email: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -358,6 +361,8 @@ class UserInfo(BaseModel):
   is_admin: bool
   # Owner username of the collection new entries go to
   default_collection: str | None = None
+  # Id of the cellar rack the apps show first; None when none is chosen (or it is no longer visible)
+  default_location: str | None = None
   first_name: str | None = None
   last_name: str | None = None
   email: str | None = None
@@ -437,6 +442,12 @@ class DefaultCollectionUpdate(BaseModel):
   """Choice of the collection that receives new entries."""
 
   owner: str | None = None  # None or own username: the user's own collection
+
+
+class DefaultLocationUpdate(BaseModel):
+  """Choice of the cellar rack the apps show first."""
+
+  location_id: str | None = None  # None: no default rack
 
 
 class UserCreate(BaseModel):

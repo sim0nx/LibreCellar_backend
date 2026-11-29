@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { profileApi } from '@/api'
@@ -46,6 +46,32 @@ async function saveDetails() {
     notify.error(err, 'Saving the profile failed')
   } finally {
     savingDetails.value = false
+  }
+}
+
+// --- Default rack ---
+onMounted(() => cellar.ensureLoaded())
+const NO_RACK = ''
+const rackItems = computed(() => [
+  { title: 'None (the first rack)', value: NO_RACK },
+  ...cellar.racks.map((r) => ({
+    title: r.owner && r.owner !== auth.user?.username ? `${r.name} (${r.owner})` : r.name,
+    value: r.id,
+  })),
+])
+const defaultRack = ref(auth.user?.default_location ?? NO_RACK)
+watch(
+  () => auth.user?.default_location,
+  (v) => (defaultRack.value = v ?? NO_RACK),
+)
+async function setDefaultRack(id: string) {
+  if (id === (auth.user?.default_location ?? NO_RACK)) return
+  try {
+    await auth.setDefaultLocation(id || null)
+    notify.info(id ? 'Default rack changed' : 'Default rack cleared')
+  } catch (err) {
+    notify.error(err, 'Changing the default rack failed')
+    defaultRack.value = auth.user?.default_location ?? NO_RACK
   }
 }
 
@@ -137,6 +163,22 @@ async function deleteAccount() {
             <v-btn type="submit" color="primary" :loading="savingDetails">Save</v-btn>
           </div>
         </v-form>
+      </v-card-text>
+    </v-card>
+
+    <v-card class="mb-4" title="Cellar" prepend-icon="mdi-grid">
+      <v-card-text>
+        <p class="text-body-2 text-medium-emphasis mb-3">
+          The rack the cellar opens with, in the web app and the Android app. You can also star a
+          rack in the cellar.
+        </p>
+        <v-select
+          v-model="defaultRack"
+          :items="rackItems"
+          label="Default rack"
+          hide-details
+          @update:model-value="setDefaultRack"
+        />
       </v-card-text>
     </v-card>
 

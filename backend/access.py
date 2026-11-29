@@ -15,7 +15,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.models import CollectionShareModel, SharePermission, UserModel
+from backend.models import CellarLocationModel, CollectionShareModel, SharePermission, UserModel
 
 OWNER = 'owner'
 
@@ -90,3 +90,13 @@ def default_owner(db: Session, user: UserModel) -> UserModel:
   if perm is None or perm == SharePermission.READ.value:
     return user
   return db.get(UserModel, user.default_owner_id) or user
+
+
+def default_location(db: Session, user: UserModel) -> str | None:
+  """Id of the user's default cellar rack, or None if none is chosen or it is no longer visible."""
+  if user.default_location_id is None:
+    return None
+  location = db.get(CellarLocationModel, user.default_location_id)
+  if location is None or permission_on(db, user, location.owner_id) is None:
+    return None
+  return location.id

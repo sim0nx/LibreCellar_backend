@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
-from backend.access import default_owner, resolve_owner
+from backend.access import default_location, default_owner, require_access, resolve_owner
 from backend.auth import authenticate, current_token, require_admin, revoke_sessions
 from backend.config import IMAGE_DIR
 from backend.database import get_db
@@ -20,6 +20,7 @@ from backend.models import (
   CellarLocationModel,
   CollectionShareModel,
   DefaultCollectionUpdate,
+  DefaultLocationUpdate,
   GrapeModel,
   ImageModel,
   PasswordChange,
@@ -47,12 +48,13 @@ def profile_of(db: Session, user: UserModel) -> UserInfo:
     user: The user.
 
   Returns:
-    The user's profile, including their current default collection.
+    The user's profile, including their current default collection and default rack.
   """
   return UserInfo(
     username=user.username,
     is_admin=user.is_admin,
     default_collection=default_owner(db, user).username,
+    default_location=default_location(db, user),
     first_name=user.first_name,
     last_name=user.last_name,
     email=user.email,
@@ -164,6 +166,23 @@ def set_default_collection(
   """Choose the collection new entries go to, e.g. a household collection shared read/write."""
   target = resolve_owner(db, user, req.owner, write=True)
   user.default_owner_id = None if target.id == user.id else target.id
+  db.commit()
+  return profile_of(db, user)
+
+
+@profile_router.put('/default-location')
+def set_default_location(
+  req: DefaultLocationUpdate,
+  user: Annotated[UserModel, Depends(authenticate)],
+  db: Annotated[Session, Depends(get_db)],
+) -> UserInfo:
+  """Choose the cellar rack the apps show first (own or shared); `null` clears the choice."""
+  if req.location_id is not None:
+    rack = db.get(CellarLocationModel, req.location_id)
+    if rack is None:
+      raise HTTPException(status_code=404, detail='Rack/location not found')
+    require_access(db, user, rack.owner_id, write=False, not_found='Rack/location not found')
+  user.default_location_id = req.location_id
   db.commit()
   return profile_of(db, user)
 

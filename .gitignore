@@ -12,5 +12,6 @@ data/
 
 # Local settings and deployment (samples: config.yaml_sample, alembic.ini_sample)
 *.yaml
+!.pre-commit-config.yaml
 alembic.ini
 deploy.sh

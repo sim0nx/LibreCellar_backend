@@ -221,6 +221,16 @@ Management:
 - API: `GET /api/shares`, `PUT /api/shares/{username}` with `{"permission": "read" | "write"}`, `DELETE /api/shares/{username}`,
   `GET /api/users/search?q=<prefix>` (usernames only), `GET /api/collections`, `PUT /api/me/default-collection`
 
+Each user can also choose a default rack, the one the cellar opens with in the web app and the Android app: the
+star on a rack in the cellar, the Profile page (web) or the app settings, or `PUT /api/me/default-location`.
+
+## Versions
+
+`GET /api/health` reports the server's release `version` and its `api_version`. The Android app works only with a
+server of exactly the API level it was built for; on any mismatch it says whether to upgrade the server or the app
+and stays read-only. Run both at their latest versions. Developers: bump `API_VERSION` (`backend/__init__.py`) with
+every API change the app relies on, together with the app's `REQUIRED_SERVER_API_VERSION`.
+
 ## Database migrations (Alembic)
 
 The schema is versioned with Alembic (`migrations/`). The server upgrades the database automatically on startup,
@@ -239,6 +249,10 @@ uv run alembic check               # verify models and migrations agree
 uv run pytest                                   # backend
 cd frontend && npm run type-check && npm run test:unit   # web app
 ```
+
+Before every commit, prek runs ruff, mypy and a check that the version in `pyproject.toml`,
+`backend/__init__.py` and `uv.lock` is the same (`.pre-commit-config.yaml`). Install the Git hook once with
+`uv run prek install`; run all checks by hand with `uv run prek run --all-files`.
 
 ## License
 

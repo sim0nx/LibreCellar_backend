@@ -94,6 +94,8 @@ export interface UserInfo {
   username: string
   is_admin: boolean
   default_collection: string | null
+  /** Id of the rack the cellar opens with; null when none is chosen */
+  default_location: string | null
   first_name: string | null
   last_name: string | null
   email: string | null
