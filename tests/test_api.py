@@ -248,6 +248,15 @@ def test_server_manages_slots_and_stock(client: TestClient) -> None:
   assert (w1['location_id'], w1['slot_row'], w1['slot_label']) == ('l1', None, None)
   assert client.get('/api/wines/w2', auth=auth('alice')).json()['slot_row'] == 0
 
+  # Placing a bottle needs the same rack in the URL and the body
+  r = client.post(
+    '/api/cellar/locations/other/assign-slot',
+    json={'wine_id': 'w2', 'location_id': 'l1', 'slot_row': 1, 'slot_column': 1},
+    auth=auth('alice'),
+  )
+  assert r.status_code == 422
+  assert client.get('/api/wines/w2', auth=auth('alice')).json()['slot_row'] == 0
+
   # Unassigning via assign-slot with no location
   r = client.post(
     '/api/cellar/locations/l1/assign-slot',

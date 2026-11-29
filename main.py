@@ -661,12 +661,19 @@ def delete_location(id: str, user: Annotated[UserModel, Depends(authenticate)], 
 
 @app.post('/api/cellar/locations/{id}/assign-slot')
 def assign_slot(
-  id: str,  # noqa: ARG001  # part of the URL; the body's location_id decides the rack
+  id: str,
   req: AssignSlotRequest,
   user: Annotated[UserModel, Depends(authenticate)],
   db: Annotated[Session, Depends(get_db)],
 ) -> WineOut:
-  """Place a wine in a rack slot, or take it out of its rack."""
+  """Place a wine in a rack slot, or take it out of its rack.
+
+  To place it, the body's `location_id` must be the rack `id` in the URL. With
+  `location_id: null` the wine leaves its rack; the URL may then name any rack (clients send
+  the old rack or `unassigned`).
+  """
+  if req.location_id is not None and req.location_id != id:
+    raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail='location_id does not match the rack in the URL')
   wine = _get_owned(db, WineModel, req.wine_id, user, write=True, not_found='Wine not found')
   _check_location(db, wine.owner_id, req.location_id)
   if req.location_id is None:
