@@ -19,7 +19,7 @@ classifiers = [
 ]
 requires-python = ">=3.13"
 dependencies = [
-    "fastapi~=0.165",
+    "fastapi~=0.170",
     "sqlalchemy~=2.1",
     "uvicorn",
     "python-multipart",
@@ -27,18 +27,18 @@ dependencies = [
     "argon2-cffi>=25.1.0",
     "email-validator>=2.4.0",
     "pyyaml>=6.0",
-    "granian>=2.0",
+    "granian>=3.0",
 ]
 
 [dependency-groups]
 dev = [
-    "httpx2>=2.16.2",
-    "mypy>=2.4.1",
+    "httpx2>=2.18.4",
+    "mypy>=2.5.0",
     "nodeenv>=1.12.0",
-    "prek>=0.5.12",
+    "prek>=0.6.2",
     "pytest>=9.2.0",
-    "ruff>=0.17.6",
-    "types-pyyaml>=6.0.12.20261122",
+    "ruff>=0.17.8",
+    "types-pyyaml>=6.0.12.20261229",
 ]
 
 [project.urls]
