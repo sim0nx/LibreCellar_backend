@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<!-- Shown by sw.js when the server is unreachable; must not load anything else. -->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>LibreCellar</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        min-height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        padding: 24px;
+        box-sizing: border-box;
+        text-align: center;
+        font: 16px/1.5 system-ui, sans-serif;
+        background: #faf7f5;
+        color: #2a1a1f;
+      }
+      h1 { font-size: 22px; margin: 0; }
+      p { margin: 0; max-width: 34ch; opacity: 0.75; }
+      button {
+        margin-top: 12px;
+        padding: 12px 28px;
+        border: 0;
+        border-radius: 8px;
+        font: inherit;
+        font-weight: 600;
+        background: #88253b;
+        color: #fff;
+      }
+      @media (prefers-color-scheme: dark) {
+        body { background: #140d10; color: #f1e6e9; }
+        button { background: #e27b88; color: #140d10; }
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Can't reach your cellar</h1>
+    <p>The LibreCellar server is not answering. Check your connection, or whether the server is running.</p>
+    <button type="button" onclick="location.reload()">Retry</button>
+    <script>
+      addEventListener('online', () => location.reload())
+    </script>
+  </body>
+</html>

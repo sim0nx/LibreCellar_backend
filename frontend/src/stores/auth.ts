@@ -2,7 +2,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
 import { authApi, profileApi } from '@/api'
-import { getToken, setToken } from '@/api/client'
+import { ApiError, getToken, setToken } from '@/api/client'
 import type { UserInfo } from '@/api/types'
 
 export const useAuthStore = defineStore('auth', () => {
@@ -10,6 +10,8 @@ export const useAuthStore = defineStore('auth', () => {
   const token = ref<string | null>(getToken())
 
   const isLoggedIn = computed(() => token.value !== null && user.value !== null)
+  /** There is a stored login, but the server could not confirm it yet. */
+  const waitingForServer = computed(() => token.value !== null && user.value === null)
   const isAdmin = computed(() => user.value?.is_admin === true)
   const displayName = computed(() => {
     const u = user.value
@@ -25,14 +27,18 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = resp.user
   }
 
-  /** Restores a stored login on page load; false if there is none or it expired. */
+  /**
+   * Restores a stored login on page load; false if there is none or it expired. When the server
+   * cannot be reached the login is kept (true), but `user` stays empty: see `waitingForServer`.
+   */
   async function restore(): Promise<boolean> {
     if (!token.value) return false
     if (user.value) return true
     try {
       user.value = await profileApi.me()
       return true
-    } catch {
+    } catch (err) {
+      if (!(err instanceof ApiError) || err.status !== 401) return true
       forget()
       return false
     }
@@ -65,6 +71,7 @@ export const useAuthStore = defineStore('auth', () => {
     user,
     token,
     isLoggedIn,
+    waitingForServer,
     isAdmin,
     displayName,
     login,

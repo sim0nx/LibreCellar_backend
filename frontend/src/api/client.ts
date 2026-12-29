@@ -1,5 +1,7 @@
 /** Minimal typed wrapper around fetch for the LibreCellar API (same origin). */
 
+import { ref } from 'vue'
+
 const TOKEN_KEY = 'librecellar.token'
 
 export class ApiError extends Error {
@@ -10,6 +12,9 @@ export class ApiError extends Error {
     super(message)
   }
 }
+
+/** False after a request that did not get through to the server, until one does again. */
+export const serverReachable = ref(true)
 
 let onUnauthorized: (() => void) | null = null
 
@@ -75,7 +80,15 @@ async function send(
     payload = JSON.stringify(body)
   }
 
-  const resp = await fetch(url, { method, headers, body: payload })
+  let resp: Response
+  try {
+    resp = await fetch(url, { method, headers, body: payload })
+  } catch {
+    serverReachable.value = false
+    throw new ApiError(0, 'The server is not reachable')
+  }
+  // 502-504: the reverse proxy answers, but the LibreCellar server behind it does not
+  serverReachable.value = ![502, 503, 504].includes(resp.status)
   if (!resp.ok) {
     const data = await resp.json().catch(() => null)
     if (resp.status === 401 && token) onUnauthorized?.()

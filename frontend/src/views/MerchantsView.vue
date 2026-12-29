@@ -2,12 +2,14 @@
 import { computed, onMounted, ref } from 'vue'
 
 import type { Supplier } from '@/api/types'
+import { usePhone } from '@/composables/layout'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import CountryField from '@/components/CountryField.vue'
 import SharedBadge from '@/components/SharedBadge.vue'
 import { useCellarStore } from '@/stores/cellar'
 import { useNotifyStore } from '@/stores/notify'
 
+const { phone } = usePhone()
 const cellar = useCellarStore()
 const notify = useNotifyStore()
 
@@ -205,7 +207,7 @@ async function remove() {
       </template>
     </v-data-table>
 
-    <v-dialog v-model="formOpen" max-width="620" scrollable>
+    <v-dialog :fullscreen="phone" v-model="formOpen" max-width="620" scrollable>
       <v-card :title="editing ? `Edit ${editing.name}` : 'Add merchant'">
         <v-card-text>
           <v-form ref="formRef" @submit.prevent="save">

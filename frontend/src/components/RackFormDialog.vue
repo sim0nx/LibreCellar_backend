@@ -2,10 +2,12 @@
 import { computed, ref, watch } from 'vue'
 
 import type { CellarLocation } from '@/api/types'
+import { usePhone } from '@/composables/layout'
 import { useCellarStore } from '@/stores/cellar'
 import { useNotifyStore } from '@/stores/notify'
 import { formatDecimalInput, parseDecimal } from '@/utils/format'
 
+const { phone } = usePhone()
 const props = defineProps<{ rack?: CellarLocation | null }>()
 const open = defineModel<boolean>({ required: true })
 const emit = defineEmits<{ saved: [id: string] }>()
@@ -98,7 +100,7 @@ async function save() {
 </script>
 
 <template>
-  <v-dialog v-model="open" max-width="560">
+  <v-dialog :fullscreen="phone" v-model="open" max-width="560">
     <v-card :title="isNew ? 'Add rack' : `Edit ${rack?.name}`">
       <v-card-text>
         <v-form ref="formRef" @submit.prevent="save">

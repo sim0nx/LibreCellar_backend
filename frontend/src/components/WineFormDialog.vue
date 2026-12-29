@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 
-import { imagesApi } from '@/api'
 import type { CellarLocation, PriceTier, Wine, WineType } from '@/api/types'
 import { PRICE_TIERS, WINE_TYPES } from '@/api/types'
+import { usePhone } from '@/composables/layout'
 import { splitGrapes, useCellarStore } from '@/stores/cellar'
 import { useNotifyStore } from '@/stores/notify'
 import {
@@ -13,15 +13,20 @@ import {
   selectableCurrencies,
 } from '@/utils/format'
 import { PRICE_TIER_INFO, WINE_TYPE_LABELS } from '@/utils/labels'
+import BarcodeScanner from './BarcodeScanner.vue'
 import CountryField from './CountryField.vue'
-import WinePicture from './WinePicture.vue'
+import PhotoField from './PhotoField.vue'
 
-/** Add a wine (no `wine`) or edit one. Saving goes to the server; the dialog closes on success. */
-const props = defineProps<{ wine?: Wine | null }>()
+/**
+ * Add a wine (no `wine`, optionally with a `barcode` just scanned) or edit one. Saving goes to the
+ * server; the dialog closes on success. On phones a new wine is entered in steps.
+ */
+const props = defineProps<{ wine?: Wine | null; barcode?: string }>()
 const open = defineModel<boolean>({ required: true })
 
 const cellar = useCellarStore()
 const notify = useNotifyStore()
+const { phone } = usePhone()
 
 const isNew = computed(() => !props.wine)
 const currencies = selectableCurrencies()
@@ -57,7 +62,39 @@ interface FormState {
 const form = ref<FormState>(blank())
 const formRef = ref<{ validate: () => Promise<{ valid: boolean }> } | null>(null)
 const saving = ref(false)
-const uploading = ref(false)
+const uploadingFront = ref(false)
+const uploadingBack = ref(false)
+const uploading = computed(() => uploadingFront.value || uploadingBack.value)
+const scannerOpen = ref(false)
+
+// --- Steps (new wines on phones); all fields stay in one form, a step only shows its part ---
+const STEPS = ['Barcode', 'Label photos', 'Wine details', 'Place in the cellar'] as const
+const step = ref(1)
+/** Decided when the dialog opens, so turning the phone does not rearrange a half-filled form */
+const inSteps = ref(false)
+const shown = (n: number) => !inSteps.value || step.value === n
+const lastStep = computed(() => step.value === STEPS.length)
+const title = computed(() => {
+  if (!isNew.value) return `Edit ${props.wine?.name}`
+  return inSteps.value ? STEPS[step.value - 1] : 'Add wine'
+})
+
+async function nextStep() {
+  // Only the details have fields to check
+  if (step.value === 3 && !(await formRef.value?.validate())?.valid) return
+  step.value++
+}
+
+/** Enter goes on to the next step, and saves in the last one. */
+function onSubmit() {
+  if (inSteps.value && !lastStep.value) nextStep()
+  else save()
+}
+
+function onScanned(code: string) {
+  form.value.barcode = code
+  scannerOpen.value = false
+}
 
 function blank(): FormState {
   return {
@@ -117,7 +154,11 @@ function fromWine(w: Wine): FormState {
 }
 
 watch(open, (isOpen) => {
-  if (isOpen) form.value = props.wine ? fromWine(props.wine) : blank()
+  if (!isOpen) return
+  form.value = props.wine ? fromWine(props.wine) : { ...blank(), barcode: props.barcode ?? '' }
+  inSteps.value = phone.value && !props.wine
+  // A barcode that was just scanned needs no step of its own
+  step.value = props.barcode ? 2 : 1
 })
 
 /** Racks the wine may go into: editable ones of the wine's collection (any editable one when new). */
@@ -187,27 +228,12 @@ const rules = {
   vintage: (v: number | null) => (v !== null && v >= 1800 && v <= 2200) || 'Enter a year',
 }
 
-/** The two pictures of a wine: the front label and, optionally, the back label */
-const pictures = [
-  { field: 'photo_url', label: 'Front picture', icon: 'mdi-camera' },
-  { field: 'photo_back_url', label: 'Back label (optional)', icon: 'mdi-camera-flip-outline' },
-] as const
-
-async function onPhotoSelected(field: 'photo_url' | 'photo_back_url', files: File | File[] | null) {
-  const file = Array.isArray(files) ? files[0] : files
-  if (!file) return
-  uploading.value = true
-  try {
-    form.value[field] = (await imagesApi.upload(file)).filename
-  } catch (err) {
-    notify.error(err, 'Uploading the picture failed')
-  } finally {
-    uploading.value = false
-  }
-}
-
 async function save() {
-  if (!(await formRef.value?.validate())?.valid) return
+  if (!(await formRef.value?.validate())?.valid) {
+    // The fields that need attention are among the details
+    step.value = 3
+    return
+  }
   const f = form.value
   const slotted = f.location_id && f.slot_row != null && f.slot_column != null
   const wine: Wine = {
@@ -253,185 +279,256 @@ async function save() {
 </script>
 
 <template>
-  <v-dialog v-model="open" max-width="860" scrollable>
-    <v-card :title="isNew ? 'Add wine' : `Edit ${wine?.name}`">
-      <v-card-text>
-        <v-form ref="formRef" @submit.prevent="save">
+  <v-dialog v-model="open" max-width="860" scrollable :fullscreen="phone" :persistent="inSteps">
+    <v-card :title="title" :subtitle="inSteps ? `Step ${step} of ${STEPS.length}` : undefined">
+      <v-progress-linear
+        v-if="inSteps"
+        :model-value="(step / STEPS.length) * 100"
+        color="primary"
+        class="flex-grow-0"
+      />
+      <!-- Room for the labels on the border of the first fields -->
+      <v-card-text class="pt-2">
+        <v-form ref="formRef" @submit.prevent="onSubmit">
           <v-row dense>
-            <v-col cols="12" sm="8">
-              <v-text-field
-                v-model="form.name"
-                label="Name *"
-                :rules="[rules.required]"
-                autofocus
-              />
-            </v-col>
-            <v-col cols="6" sm="4">
-              <v-number-input
-                v-model="form.vintage"
-                label="Vintage *"
-                :rules="[rules.vintage]"
-                control-variant="hidden"
-              />
-            </v-col>
-            <v-col cols="6" sm="4">
-              <v-select v-model="form.wine_type" :items="typeItems" label="Type" />
-            </v-col>
-            <v-col cols="12" sm="8">
-              <v-text-field v-model="form.producer" label="Producer" />
-            </v-col>
-            <v-col cols="12" sm="6">
-              <CountryField v-model="form.country" />
-            </v-col>
-            <v-col cols="12" sm="6">
-              <v-text-field v-model="form.region" label="Region" />
-            </v-col>
-            <v-col cols="12">
-              <v-combobox
-                v-model="form.grapes"
-                :items="grapeItems"
-                label="Grape varieties"
-                multiple
-                chips
-                closable-chips
-                hint="Type a grape and press Enter"
-              />
-            </v-col>
-            <v-col cols="4">
-              <v-text-field v-model="form.size" label="Bottle size" />
-            </v-col>
-            <v-col cols="4">
-              <v-text-field
-                v-model="form.alcohol"
-                label="Alcohol %"
-                inputmode="decimal"
-                :placeholder="example(13.5)"
-                :rules="[rules.decimal]"
-              />
-            </v-col>
-            <v-col cols="4">
-              <v-number-input
-                v-model="form.quantity"
-                label="Bottles"
-                :min="0"
-                control-variant="split"
-              />
-            </v-col>
+            <div v-show="shown(3)" class="fields">
+              <v-col cols="12" sm="8">
+                <v-text-field
+                  v-model="form.name"
+                  label="Name *"
+                  :rules="[rules.required]"
+                  :autofocus="!inSteps"
+                />
+              </v-col>
+              <v-col cols="6" sm="4">
+                <v-number-input
+                  v-model="form.vintage"
+                  label="Vintage *"
+                  :rules="[rules.vintage]"
+                  control-variant="hidden"
+                />
+              </v-col>
+              <v-col cols="6" sm="4">
+                <v-select v-model="form.wine_type" :items="typeItems" label="Type" />
+              </v-col>
+              <v-col cols="12" sm="8">
+                <v-text-field v-model="form.producer" label="Producer" />
+              </v-col>
+              <v-col cols="12" sm="6">
+                <CountryField v-model="form.country" />
+              </v-col>
+              <v-col cols="12" sm="6">
+                <v-text-field v-model="form.region" label="Region" />
+              </v-col>
+              <v-col cols="12">
+                <v-combobox
+                  v-model="form.grapes"
+                  :items="grapeItems"
+                  label="Grape varieties"
+                  multiple
+                  chips
+                  closable-chips
+                  hint="Type a grape and press Enter"
+                />
+              </v-col>
+              <v-col cols="6" sm="4">
+                <v-text-field v-model="form.size" label="Bottle size" />
+              </v-col>
+              <v-col cols="6" sm="4">
+                <v-text-field
+                  v-model="form.alcohol"
+                  label="Alcohol %"
+                  inputmode="decimal"
+                  :placeholder="example(13.5)"
+                  :rules="[rules.decimal]"
+                />
+              </v-col>
+              <v-col cols="12" sm="4">
+                <v-number-input
+                  v-model="form.quantity"
+                  label="Bottles"
+                  :min="0"
+                  control-variant="split"
+                />
+              </v-col>
 
-            <v-col cols="12" sm="4">
-              <v-text-field
-                v-model="form.price"
-                :label="`Purchase price (${form.currency})`"
-                inputmode="decimal"
-                :placeholder="example(45)"
-                :rules="[rules.decimal]"
-              />
-            </v-col>
-            <v-col cols="12" sm="4">
-              <v-autocomplete
-                v-model="form.currency"
-                :items="currencies"
-                item-title="title"
-                item-value="code"
-                label="Currency"
-              />
-            </v-col>
-            <v-col cols="12" sm="4">
-              <v-select v-model="form.price_tier" :items="tierItems" label="Price tier" />
-            </v-col>
-            <v-col cols="12" sm="6">
-              <v-text-field v-model="form.purchase_date" label="Purchase date" type="date" />
-            </v-col>
-            <v-col cols="12" sm="6">
-              <v-combobox
-                v-model="form.purchase_location"
-                :items="merchantNames"
-                label="Bought at"
-              />
-            </v-col>
+              <v-col cols="12" sm="4">
+                <v-text-field
+                  v-model="form.price"
+                  :label="`Purchase price (${form.currency})`"
+                  inputmode="decimal"
+                  :placeholder="example(45)"
+                  :rules="[rules.decimal]"
+                />
+              </v-col>
+              <v-col cols="12" sm="4">
+                <v-autocomplete
+                  v-model="form.currency"
+                  :items="currencies"
+                  item-title="title"
+                  item-value="code"
+                  label="Currency"
+                />
+              </v-col>
+              <v-col cols="12" sm="4">
+                <v-select v-model="form.price_tier" :items="tierItems" label="Price tier" />
+              </v-col>
+              <v-col cols="12" sm="6">
+                <v-text-field v-model="form.purchase_date" label="Purchase date" type="date" />
+              </v-col>
+              <v-col cols="12" sm="6">
+                <v-combobox
+                  v-model="form.purchase_location"
+                  :items="merchantNames"
+                  label="Bought at"
+                />
+              </v-col>
+            </div>
 
-            <v-col cols="12" sm="6">
-              <v-select
-                :model-value="form.location_id"
-                :items="racks"
-                item-title="name"
-                item-value="id"
-                label="Rack"
-                clearable
-                :hint="isNew ? 'A wine placed in a rack joins the rack\'s collection' : undefined"
-                persistent-hint
-                @update:model-value="onRackChanged"
-              />
-            </v-col>
-            <v-col cols="6" sm="3">
-              <v-select
-                v-model="form.slot_row"
-                :items="rowItems"
-                label="Row"
-                :disabled="!selectedRack"
-                clearable
-              />
-            </v-col>
-            <v-col cols="6" sm="3">
-              <v-select
-                v-model="form.slot_column"
-                :items="columnItems"
-                label="Slot"
-                :disabled="!selectedRack || form.slot_row == null"
-                clearable
-              />
-            </v-col>
+            <div v-show="shown(4)" class="fields">
+              <v-col v-if="inSteps && !racks.length" cols="12" class="text-medium-emphasis">
+                You have no racks yet. Save the wine now and place it later.
+              </v-col>
+              <v-col cols="12" sm="6">
+                <v-select
+                  :model-value="form.location_id"
+                  :items="racks"
+                  item-title="name"
+                  item-value="id"
+                  label="Rack"
+                  clearable
+                  :hint="isNew ? 'A wine placed in a rack joins the rack\'s collection' : undefined"
+                  persistent-hint
+                  @update:model-value="onRackChanged"
+                />
+              </v-col>
+              <v-col cols="6" sm="3">
+                <v-select
+                  v-model="form.slot_row"
+                  :items="rowItems"
+                  label="Row"
+                  :disabled="!selectedRack"
+                  clearable
+                />
+              </v-col>
+              <v-col cols="6" sm="3">
+                <v-select
+                  v-model="form.slot_column"
+                  :items="columnItems"
+                  label="Slot"
+                  :disabled="!selectedRack || form.slot_row == null"
+                  clearable
+                />
+              </v-col>
+            </div>
 
-            <v-col cols="12" sm="6">
-              <v-text-field
-                v-model="form.barcode"
-                label="Barcode"
-                prepend-inner-icon="mdi-barcode"
-              />
-            </v-col>
-            <v-col cols="12" sm="6" class="d-flex align-center">
-              <span class="text-medium-emphasis mr-3">Rating</span>
-              <v-rating
-                v-model="form.tasting_rating"
-                color="secondary"
-                hover
-                clearable
-                density="comfortable"
-              />
-            </v-col>
-            <v-col cols="12">
-              <v-textarea v-model="form.comments" label="Tasting notes" rows="2" auto-grow />
-            </v-col>
-            <v-col v-for="p in pictures" :key="p.field" cols="12" sm="6">
-              <WinePicture
-                :photo-url="form[p.field]"
-                :wine-type="form.wine_type"
-                :height="110"
-                class="mb-2"
-              />
-              <v-file-input
-                :label="p.label"
-                accept="image/*"
-                capture="environment"
-                :prepend-icon="p.icon"
-                :loading="uploading"
-                density="compact"
-                @update:model-value="(files) => onPhotoSelected(p.field, files)"
-              />
-              <v-btn v-if="form[p.field]" variant="text" size="small" @click="form[p.field] = null">
-                Remove picture
-              </v-btn>
-            </v-col>
+            <div v-show="shown(1)" class="fields">
+              <v-col v-if="inSteps" cols="12" class="text-center">
+                <v-btn
+                  size="x-large"
+                  color="primary"
+                  prepend-icon="mdi-barcode-scan"
+                  class="my-6"
+                  @click="scannerOpen = true"
+                  >Scan barcode</v-btn
+                >
+              </v-col>
+              <v-col cols="12" sm="6">
+                <v-text-field
+                  v-model="form.barcode"
+                  :label="inSteps ? 'Or type it (optional)' : 'Barcode'"
+                  prepend-inner-icon="mdi-barcode"
+                  autocomplete="off"
+                >
+                  <template v-if="!inSteps" #append-inner>
+                    <v-btn
+                      icon="mdi-barcode-scan"
+                      variant="text"
+                      size="small"
+                      aria-label="Scan barcode"
+                      @click="scannerOpen = true"
+                    />
+                  </template>
+                </v-text-field>
+              </v-col>
+            </div>
+
+            <div v-show="shown(3)" class="fields">
+              <v-col cols="12" sm="6" class="d-flex align-center">
+                <span class="text-medium-emphasis mr-3">Rating</span>
+                <v-rating
+                  v-model="form.tasting_rating"
+                  color="secondary"
+                  hover
+                  clearable
+                  density="comfortable"
+                />
+              </v-col>
+              <v-col cols="12">
+                <v-textarea v-model="form.comments" label="Tasting notes" rows="2" auto-grow />
+              </v-col>
+            </div>
+
+            <div v-show="shown(2)" class="fields">
+              <v-col cols="12" sm="6">
+                <PhotoField
+                  v-model="form.photo_url"
+                  v-model:uploading="uploadingFront"
+                  label="Front picture"
+                  :wine-type="form.wine_type"
+                />
+              </v-col>
+              <v-col cols="12" sm="6">
+                <PhotoField
+                  v-model="form.photo_back_url"
+                  v-model:uploading="uploadingBack"
+                  label="Back label (optional)"
+                  :wine-type="form.wine_type"
+                />
+              </v-col>
+            </div>
           </v-row>
         </v-form>
       </v-card-text>
       <v-card-actions>
-        <v-spacer />
         <v-btn :disabled="saving" @click="open = false">Cancel</v-btn>
-        <v-btn color="primary" variant="flat" :loading="saving" :disabled="uploading" @click="save"
+        <v-spacer />
+        <v-btn v-if="inSteps && step > 1" :disabled="saving" @click="step--">Back</v-btn>
+        <v-btn v-if="inSteps && !lastStep" color="primary" variant="flat" @click="nextStep">
+          {{ step === 1 && !form.barcode.trim() ? 'Skip' : 'Next' }}
+        </v-btn>
+        <v-btn
+          v-else
+          color="primary"
+          variant="flat"
+          :loading="saving"
+          :disabled="uploading"
+          @click="save"
           >Save</v-btn
         >
       </v-card-actions>
     </v-card>
+
+    <v-dialog v-model="scannerOpen" max-width="560" :fullscreen="phone">
+      <v-card title="Scan barcode">
+        <v-card-text>
+          <BarcodeScanner v-if="scannerOpen" @scanned="onScanned" />
+        </v-card-text>
+        <v-card-actions
+          ><v-spacer /><v-btn @click="scannerOpen = false">Cancel</v-btn></v-card-actions
+        >
+      </v-card>
+    </v-dialog>
   </v-dialog>
 </template>
+
+<style scoped>
+/* Groups the fields of a step without a box of its own: the columns stay in the form's grid */
+.fields {
+  display: contents;
+}
+/* Full screen on an iPhone: keep the buttons clear of the home indicator */
+.v-card-actions {
+  padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+}
+</style>

@@ -23,7 +23,8 @@ LibreCellar cloud and no account with us: the apps talk only to the server you r
 - **Cellar layout**: racks as a grid, with every bottle in its slot
 - **Pictures**: front and back label photos, stored on your server
 - **Households**: multiple users, and collections shared read-only or read/write
-- **Web app**: the same features in the browser, plus user administration for admins
+- **Web app**: the same features in the browser, plus user administration for admins; installs on phones like a
+  native app, with barcode scanning through the camera
 - **Statistics** about your collection
 
 ## Privacy
@@ -170,6 +171,19 @@ cellar racks with a clickable slot grid, merchants, sharing (invite with usernam
 for admins, user administration with per-user statistics. Like the Android app it keeps no data of its own: every
 change is sent to the API and the lists are reloaded from the server. Numbers, prices and dates follow the browser's
 locale.
+
+### On the phone
+
+The web app can be installed on Android, iPhone and iPad and then looks like a native app: own icon, full screen,
+tabs at the bottom.
+
+- **Install:** *More → Install app* (Chrome, Edge), or on iPhone and iPad *Share → Add to Home Screen*.
+- **Scan:** the camera finds a bottle by its barcode, shows its slot and stock and ticks it off; unknown barcodes lead
+  to a new wine. Barcodes are read on the phone with [zxing-cpp](https://github.com/zxing-cpp/zxing-cpp), which your
+  own server delivers; no picture is sent anywhere.
+- **HTTPS is required** for both: browsers allow the camera and installing only with a certificate the phone trusts
+  (see [Reverse proxy](#reverse-proxy)).
+- It works online only. Without a connection to the server it says so; no wine data is kept on the phone.
 
 ## Users
 

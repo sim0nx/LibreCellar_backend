@@ -6,6 +6,7 @@ import type { CellarLocation, Collection, Grape, Supplier, Wine } from '@/api/ty
 import { useNotifyStore } from './notify'
 
 type DataSet = 'wines' | 'racks' | 'merchants' | 'collections' | 'grapes'
+const ALL_SETS: DataSet[] = ['wines', 'racks', 'merchants', 'collections', 'grapes']
 
 /**
  * The user's merged view of their own and all shared collections.
@@ -22,6 +23,8 @@ export const useCellarStore = defineStore('cellar', () => {
   const grapes = ref<Grape[]>([])
   const loading = ref(false)
   const loaded = ref(false)
+  /** When the lists were last loaded completely (ms), 0 if never */
+  const loadedAt = ref(0)
 
   const notify = useNotifyStore()
 
@@ -41,9 +44,7 @@ export const useCellarStore = defineStore('cellar', () => {
   )
   const hasSharedEntries = computed(() => wines.value.some((w) => w.access && w.access !== 'owner'))
 
-  async function reload(
-    sets: DataSet[] = ['wines', 'racks', 'merchants', 'collections', 'grapes'],
-  ) {
+  async function reload(sets: DataSet[] = ALL_SETS) {
     loading.value = true
     try {
       await Promise.all(
@@ -56,6 +57,7 @@ export const useCellarStore = defineStore('cellar', () => {
         }),
       )
       loaded.value = true
+      if (sets.length === ALL_SETS.length) loadedAt.value = Date.now()
     } catch (err) {
       notify.error(err, 'Loading from the server failed')
     } finally {
@@ -100,6 +102,7 @@ export const useCellarStore = defineStore('cellar', () => {
     grapes,
     loading,
     loaded,
+    loadedAt,
     winesById,
     racksById,
     knownGrapes,

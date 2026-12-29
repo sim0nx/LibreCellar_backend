@@ -3,12 +3,14 @@ import { computed, onMounted, ref } from 'vue'
 
 import { adminApi } from '@/api'
 import type { AdminUser } from '@/api/types'
+import { usePhone } from '@/composables/layout'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useNotifyStore } from '@/stores/notify'
 import { formatDateTime } from '@/utils/format'
 import { emailRule, passwordRules, usernameRules } from '@/utils/validation'
 
+const { phone } = usePhone()
 const auth = useAuthStore()
 const notify = useNotifyStore()
 
@@ -243,7 +245,7 @@ async function remove() {
       </template>
     </v-data-table>
 
-    <v-dialog v-model="formOpen" max-width="560">
+    <v-dialog :fullscreen="phone" v-model="formOpen" max-width="560">
       <v-card :title="editing ? `Edit ${editing.username}` : 'Add user'">
         <v-card-text>
           <v-form ref="formRef" @submit.prevent="save">

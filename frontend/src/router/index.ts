@@ -41,6 +41,12 @@ const router = createRouter({
       meta: { title: 'Cellar' },
     },
     {
+      path: '/scan',
+      name: 'scan',
+      component: () => import('@/views/ScanView.vue'),
+      meta: { title: 'Scan' },
+    },
+    {
       path: '/merchants',
       name: 'merchants',
       component: () => import('@/views/MerchantsView.vue'),
@@ -84,7 +90,8 @@ router.beforeEach(async (to) => {
   const auth = useAuthStore()
   if (to.meta.public) return true
   if (!(await auth.restore())) return { name: 'login', query: { redirect: to.fullPath } }
-  if (to.meta.admin && !auth.isAdmin) return { name: 'wines' }
+  // Without a server connection App.vue shows a notice instead of the page
+  if (to.meta.admin && !auth.isAdmin && !auth.waitingForServer) return { name: 'wines' }
   return true
 })
 

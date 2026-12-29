@@ -285,3 +285,15 @@ def test_grapes_in_use_cannot_be_removed(client: TestClient) -> None:
   r = client.put('/api/me/grapes', json=no_merlot, auth=auth('bob'))
   assert r.status_code == 409
   assert 'Merlot' in r.json()['detail']
+
+
+def test_install_files_of_the_web_app(client: TestClient, tmp_path: Path) -> None:
+  dist = tmp_path / 'dist'
+  dist.mkdir()
+  (dist / 'index.html').write_text('<div id=app></div>')
+  # Browsers insist on a JavaScript type for the service worker, and it must never be outdated
+  for name, content_type in (('sw.js', 'text/javascript'), ('manifest.webmanifest', 'application/manifest+json')):
+    (dist / name).write_text('{}')
+    r = client.get(f'/{name}')
+    assert r.headers['content-type'].split(';')[0] == content_type
+    assert r.headers['cache-control'] == 'no-cache'
