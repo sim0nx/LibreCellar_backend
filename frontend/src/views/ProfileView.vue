@@ -2,7 +2,9 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
-import { profileApi } from '@/api'
+import { authApi, profileApi } from '@/api'
+import ApiKeysCard from '@/components/ApiKeysCard.vue'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useCellarStore } from '@/stores/cellar'
 import { useNotifyStore } from '@/stores/notify'
@@ -85,13 +87,40 @@ async function changePassword() {
   if (!(await passwordRef.value?.validate())?.valid) return
   savingPassword.value = true
   try {
-    await profileApi.changePassword(passwords.value.current, passwords.value.next)
+    const first = !auth.user?.has_password
+    await profileApi.changePassword(first ? null : passwords.value.current, passwords.value.next)
     passwordRef.value?.reset()
-    notify.info('Password changed. Use the new password in the Android app too.')
+    notify.info(
+      first
+        ? 'Password set. You can log in with it too, also in the Android app.'
+        : 'Password changed. Use the new password in the Android app too.',
+    )
+    await auth.refresh()
   } catch (err) {
     notify.error(err, 'Changing the password failed')
   } finally {
     savingPassword.value = false
+  }
+}
+
+// --- Single sign-on ---
+const oidcName = ref<string | null>(null)
+onMounted(async () => {
+  oidcName.value = (await authApi.methods().catch(() => null))?.oidc?.name ?? null
+})
+const disconnectOpen = ref(false)
+const disconnecting = ref(false)
+async function disconnect() {
+  disconnecting.value = true
+  try {
+    await profileApi.disconnectOidc()
+    await auth.refresh()
+    disconnectOpen.value = false
+    notify.info('Disconnected')
+  } catch (err) {
+    notify.error(err, 'Disconnecting failed')
+  } finally {
+    disconnecting.value = false
   }
 }
 
@@ -108,7 +137,7 @@ function openDelete() {
 async function deleteAccount() {
   deleting.value = true
   try {
-    await profileApi.deleteAccount(deletePassword.value)
+    await profileApi.deleteAccount(auth.user?.has_password ? deletePassword.value : null)
     auth.forget()
     cellar.clear()
     router.replace({ name: 'login' })
@@ -185,7 +214,12 @@ async function deleteAccount() {
     <v-card class="mb-4" title="Password" prepend-icon="mdi-lock-outline">
       <v-card-text>
         <v-form ref="passwordRef" @submit.prevent="changePassword">
+          <p v-if="!auth.user?.has_password" class="mb-3">
+            You have no password yet. Set one to log in without single sign-on, for example in the
+            Android app.
+          </p>
           <v-text-field
+            v-else
             v-model="passwords.current"
             label="Current password"
             type="password"
@@ -213,13 +247,38 @@ async function deleteAccount() {
             </v-col>
           </v-row>
           <div class="d-flex">
-            <v-spacer /><v-btn type="submit" color="primary" :loading="savingPassword"
-              >Change password</v-btn
-            >
+            <v-spacer /><v-btn type="submit" color="primary" :loading="savingPassword">{{
+              auth.user?.has_password ? 'Change password' : 'Set password'
+            }}</v-btn>
           </div>
         </v-form>
       </v-card-text>
     </v-card>
+
+    <v-card
+      v-if="oidcName || auth.user?.oidc_connected"
+      class="mb-4"
+      :title="oidcName ?? 'Single sign-on'"
+      prepend-icon="mdi-shield-key-outline"
+    >
+      <v-card-text v-if="auth.user?.oidc_connected" class="d-flex flex-wrap align-center ga-3">
+        <span class="flex-grow-1">
+          Your account is connected.
+          <template v-if="!auth.user.has_password">
+            It is your only way to log in; set a password to be able to disconnect it.
+          </template>
+        </span>
+        <v-btn v-if="auth.user.has_password" variant="tonal" @click="disconnectOpen = true"
+          >Disconnect</v-btn
+        >
+      </v-card-text>
+      <v-card-text v-else>
+        Not connected. Log out and choose “Log in with {{ oidcName }}”: if it knows the e-mail
+        address in your profile, you can connect both with your password.
+      </v-card-text>
+    </v-card>
+
+    <ApiKeysCard class="mb-4" />
 
     <v-card
       variant="outlined"
@@ -237,14 +296,23 @@ async function deleteAccount() {
       </v-card-actions>
     </v-card>
 
+    <ConfirmDialog
+      v-model="disconnectOpen"
+      title="Disconnect single sign-on?"
+      text="You can then log in with your username and password only."
+      confirm-label="Disconnect"
+      :busy="disconnecting"
+      @confirm="disconnect"
+    />
     <v-dialog v-model="deleteOpen" max-width="480">
       <v-card title="Delete your account?">
         <v-card-text>
           <p class="mb-3">
-            Everything in your collection will be deleted permanently. Enter your password to
-            confirm.
+            Everything in your collection will be deleted permanently.
+            <template v-if="auth.user?.has_password">Enter your password to confirm.</template>
           </p>
           <v-text-field
+            v-if="auth.user?.has_password"
             v-model="deletePassword"
             label="Password"
             type="password"
@@ -258,7 +326,7 @@ async function deleteAccount() {
           <v-btn
             color="error"
             variant="flat"
-            :disabled="!deletePassword"
+            :disabled="auth.user?.has_password && !deletePassword"
             :loading="deleting"
             @click="deleteAccount"
           >

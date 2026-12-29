@@ -48,7 +48,8 @@ def main(argv: list[str] | None = None) -> None:
   with SessionLocal() as db:
     if args.command == 'list-users':
       for u in db.scalars(select(UserModel).order_by(UserModel.username)):
-        print(f'{u.username}{" (admin)" if u.is_admin else ""}')
+        state = '' if u.is_active else ' (waiting for approval)' if u.awaiting_approval else ' (disabled)'
+        print(f'{u.username}{" (admin)" if u.is_admin else ""}{state}')
       return
 
     user = db.scalar(select(UserModel).where(UserModel.username == args.username))

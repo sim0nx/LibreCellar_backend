@@ -19,11 +19,12 @@ branch_labels: str | Sequence[str] | None = ${repr(branch_labels)}
 depends_on: str | Sequence[str] | None = ${repr(depends_on)}
 
 
+<%doc>Four spaces: Alembic indents generated code like that; ruff (alembic.ini) turns it into two</%doc>\
 def upgrade() -> None:
-  """Apply this revision."""
-  ${upgrades if upgrades else "pass"}
+    """Apply this revision."""
+    ${upgrades if upgrades else "pass"}
 
 
 def downgrade() -> None:
-  """Revert this revision."""
-  ${downgrades if downgrades else "pass"}
+    """Revert this revision."""
+    ${downgrades if downgrades else "pass"}

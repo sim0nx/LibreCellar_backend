@@ -10,19 +10,21 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from backend.access import default_location, default_owner, require_access, resolve_owner
-from backend.auth import authenticate, current_token, require_admin, revoke_sessions
+from backend.auth import authenticate, authenticate_data, confirm_identity, current_token, require_admin, revoke_sessions
 from backend.config import IMAGE_DIR
 from backend.database import get_db
 from backend.models import (
   AccountDeletion,
   AdminUserUpdate,
   AdminUserView,
+  ApiKeyModel,
   CellarLocationModel,
   CollectionShareModel,
   DefaultCollectionUpdate,
   DefaultLocationUpdate,
   GrapeModel,
   ImageModel,
+  OidcIdentityModel,
   PasswordChange,
   PasswordReset,
   ProfileUpdate,
@@ -34,10 +36,14 @@ from backend.models import (
   UserStats,
   WineModel,
 )
-from backend.security import hash_password, verify_password
+from backend.security import hash_password
 
 profile_router = APIRouter(prefix='/api/me', tags=['profile'])
 admin_router = APIRouter(prefix='/api/admin/users', tags=['admin'])
+
+
+def _oidc_connected(db: Session, user: UserModel) -> bool:
+  return db.scalar(select(OidcIdentityModel.id).where(OidcIdentityModel.user_id == user.id).limit(1)) is not None
 
 
 def profile_of(db: Session, user: UserModel) -> UserInfo:
@@ -58,6 +64,8 @@ def profile_of(db: Session, user: UserModel) -> UserInfo:
     first_name=user.first_name,
     last_name=user.last_name,
     email=user.email,
+    has_password=user.password_hash is not None,
+    oidc_connected=_oidc_connected(db, user),
     created_at=user.created_at,
     last_activity_at=user.last_activity_at,
   )
@@ -74,7 +82,9 @@ def delete_user_and_data(db: Session, user: UserModel) -> None:
   ):
     db.execute(delete(model).where(model.owner_id == user.id))
   db.execute(delete(CollectionShareModel).where((CollectionShareModel.owner_id == user.id) | (CollectionShareModel.grantee_id == user.id)))
-  db.execute(delete(UserSessionModel).where(UserSessionModel.user_id == user.id))
+  # SQLite may give the user's id to a later user, who must not inherit these
+  for credential in (UserSessionModel, ApiKeyModel, OidcIdentityModel):
+    db.execute(delete(credential).where(credential.user_id == user.id))
   db.execute(update(UserModel).where(UserModel.default_owner_id == user.id).values(default_owner_id=None))
   user_id = user.id
   db.delete(user)
@@ -130,6 +140,9 @@ def _admin_view(db: Session, user: UserModel) -> AdminUserView:
     email=user.email,
     is_admin=user.is_admin,
     is_active=user.is_active,
+    awaiting_approval=user.awaiting_approval,
+    has_password=user.password_hash is not None,
+    oidc_connected=_oidc_connected(db, user),
     created_at=user.created_at,
     last_activity_at=user.last_activity_at,
     stats=_stats(db, user.id),
@@ -138,7 +151,7 @@ def _admin_view(db: Session, user: UserModel) -> AdminUserView:
 
 # --- Own profile ---
 @profile_router.get('')
-def get_me(user: Annotated[UserModel, Depends(authenticate)], db: Annotated[Session, Depends(get_db)]) -> UserInfo:
+def get_me(user: Annotated[UserModel, Depends(authenticate_data)], db: Annotated[Session, Depends(get_db)]) -> UserInfo:
   """The own profile."""
   return profile_of(db, user)
 
@@ -194,9 +207,8 @@ def change_password(
   user: Annotated[UserModel, Depends(authenticate)],
   db: Annotated[Session, Depends(get_db)],
 ) -> Response:
-  """Change the own password; requires the current one."""
-  if not verify_password(req.current_password, user.password_hash):
-    raise HTTPException(status_code=400, detail='Current password is incorrect')
+  """Change the own password; requires the current one, or a recent login if there is none yet."""
+  confirm_identity(request, db, user, req.current_password, 'Current password is incorrect')
   user.password_hash = hash_password(req.new_password)
   # Other web logins end; this one stays (the Android app must use the new password)
   revoke_sessions(db, user.id, keep_token=current_token(request))
@@ -207,14 +219,27 @@ def change_password(
 @profile_router.delete('', status_code=204)
 def delete_me(
   req: AccountDeletion,
+  request: Request,
   user: Annotated[UserModel, Depends(authenticate)],
   db: Annotated[Session, Depends(get_db)],
 ) -> Response:
   """Delete the own account and everything related to it. Requires the current password."""
-  if not verify_password(req.password, user.password_hash):
-    raise HTTPException(status_code=400, detail='Password is incorrect')
+  confirm_identity(request, db, user, req.password, 'Password is incorrect')
   _require_other_admin(db, user, 'delete')
   delete_user_and_data(db, user)
+  return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@profile_router.delete('/oidc', status_code=204)
+def disconnect_oidc(
+  user: Annotated[UserModel, Depends(authenticate)],
+  db: Annotated[Session, Depends(get_db)],
+) -> Response:
+  """Disconnect the login at the OIDC provider; not if it is the only way to log in."""
+  if user.password_hash is None:
+    raise HTTPException(status_code=409, detail='Set a password first, or you could not log in any more')
+  db.execute(delete(OidcIdentityModel).where(OidcIdentityModel.user_id == user.id))
+  db.commit()
   return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -276,6 +301,8 @@ def update_user(
   if target.is_active and not req.is_active:
     revoke_sessions(db, target.id)
   target.is_active = req.is_active
+  if req.is_active:
+    target.awaiting_approval = False
   db.commit()
   return _admin_view(db, target)
 
@@ -287,10 +314,11 @@ def reset_password(
   _admin: Annotated[UserModel, Depends(require_admin)],
   db: Annotated[Session, Depends(get_db)],
 ) -> Response:
-  """Set a new password chosen by the admin; the user's web logins end."""
+  """Set a new password chosen by the admin; the user's logins end and their API keys are deleted."""
   target = _get_user(db, username)
   target.password_hash = hash_password(req.new_password)
   revoke_sessions(db, target.id)
+  db.execute(delete(ApiKeyModel).where(ApiKeyModel.user_id == target.id))
   db.commit()
   return Response(status_code=status.HTTP_204_NO_CONTENT)
 

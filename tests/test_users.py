@@ -50,7 +50,7 @@ def test_passwords_are_argon2_and_outdated_hashes_upgrade(client: TestClient) ->
     db.commit()
   assert client.get('/api/me', auth=('weak', 'old-secret')).status_code == 200
   with SessionLocal() as db:
-    users = {u.username: u.password_hash for u in db.query(UserModel)}
+    users = {u.username: u.password_hash or '' for u in db.query(UserModel)}
   assert users['weak'].startswith('$argon2id$')
   assert users['weak'] != weak
   assert not PasswordHasher().check_needs_rehash(users['weak'])

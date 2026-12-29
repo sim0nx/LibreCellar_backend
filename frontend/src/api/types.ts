@@ -99,6 +99,9 @@ export interface UserInfo {
   first_name: string | null
   last_name: string | null
   email: string | null
+  /** False: logs in through the OIDC provider only */
+  has_password: boolean
+  oidc_connected: boolean
   created_at: string | null
   last_activity_at: string | null
 }
@@ -107,6 +110,33 @@ export interface LoginResponse {
   token: string
   expires_at: string
   user: UserInfo
+}
+
+export interface LoginMethods {
+  /** Login through the OIDC provider, if set up */
+  oidc: { name: string } | null
+}
+
+/** Outcome of a login through the OIDC provider, see backend/models.py */
+export interface OidcResult {
+  status: 'ok' | 'link' | 'pending' | 'disabled'
+  login: LoginResponse | null
+  email: string | null
+}
+
+export interface ApiKey {
+  key_id: string
+  name: string
+  can_write: boolean
+  created_at: string
+  expires_at: string | null
+  last_used_at: string | null
+}
+
+export interface NewApiKey {
+  name: string
+  can_write: boolean
+  expires_at: string | null
 }
 
 export interface Collection {
@@ -134,6 +164,10 @@ export interface AdminUser {
   email: string | null
   is_admin: boolean
   is_active: boolean
+  /** New account from an OIDC login that no admin has enabled yet */
+  awaiting_approval: boolean
+  has_password: boolean
+  oidc_connected: boolean
   created_at: string
   last_activity_at: string | null
   stats: UserStats

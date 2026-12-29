@@ -58,6 +58,27 @@ const headers = [
 
 const fullName = (u: AdminUser) => [u.first_name, u.last_name].filter(Boolean).join(' ')
 
+// --- New accounts from single sign-on wait here ---
+const waiting = computed(() => users.value.filter((u) => u.awaiting_approval))
+async function approve(user: AdminUser) {
+  busy.value = true
+  try {
+    await adminApi.update(user.username, {
+      first_name: user.first_name,
+      last_name: user.last_name,
+      email: user.email,
+      is_admin: user.is_admin,
+      is_active: true,
+    })
+    notify.info(`${user.username} can log in now`)
+    await load()
+  } catch (err) {
+    notify.error(err, 'Enabling the account failed')
+  } finally {
+    busy.value = false
+  }
+}
+
 // --- Create / edit ---
 const formOpen = ref(false)
 const editing = ref<AdminUser | null>(null)
@@ -137,7 +158,9 @@ async function resetPassword() {
   busy.value = true
   try {
     await adminApi.resetPassword(resetting.value.username, newPassword.value)
-    notify.info(`Password of ${resetting.value.username} reset; their web logins ended`)
+    notify.info(
+      `Password of ${resetting.value.username} reset; their logins ended and their API keys were deleted`,
+    )
     resetting.value = null
   } catch (err) {
     notify.error(err, 'Resetting the password failed')
@@ -181,6 +204,39 @@ async function remove() {
       >
     </div>
 
+    <v-card
+      v-if="waiting.length"
+      class="mb-3 waiting"
+      prepend-icon="mdi-account-clock-outline"
+      title="Waiting for approval"
+    >
+      <v-card-text class="pb-0">
+        New accounts from single sign-on. Enable the people you know, delete the others.
+      </v-card-text>
+      <v-list>
+        <v-list-item
+          v-for="u in waiting"
+          :key="u.username"
+          :title="[u.username, fullName(u)].filter(Boolean).join(' · ')"
+          :subtitle="`${u.email ?? 'no verified e-mail'} · since ${formatDateTime(u.created_at)}`"
+        >
+          <template #append>
+            <v-btn color="primary" variant="flat" size="small" :loading="busy" @click="approve(u)"
+              >Enable</v-btn
+            >
+            <v-btn
+              icon="mdi-delete-outline"
+              variant="text"
+              size="small"
+              color="error"
+              :aria-label="`Delete ${u.username}`"
+              @click="deleting = u"
+            />
+          </template>
+        </v-list-item>
+      </v-list>
+    </v-card>
+
     <v-text-field
       v-model="search"
       prepend-inner-icon="mdi-magnify"
@@ -206,11 +262,18 @@ async function remove() {
           <v-chip
             v-if="!item.is_active"
             size="x-small"
-            color="error"
+            :color="item.awaiting_approval ? 'warning' : 'error'"
             variant="outlined"
             class="ml-1"
-            >Disabled</v-chip
+            >{{ item.awaiting_approval ? 'Waiting' : 'Disabled' }}</v-chip
           >
+          <v-icon
+            v-if="item.oidc_connected"
+            icon="mdi-shield-key-outline"
+            size="x-small"
+            class="ml-1"
+            title="Logs in through single sign-on"
+          />
         </div>
         <div class="text-caption text-medium-emphasis">{{ fullName(item) }}</div>
       </template>
@@ -305,7 +368,8 @@ async function remove() {
         <v-card-text>
           <v-form ref="resetRef" @submit.prevent="resetPassword">
             <p class="mb-3 text-body-2">
-              Enter the new password and pass it on to the user. Their web logins end.
+              Enter the new password and pass it on to the user. Their logins end and their API keys
+              are deleted.
             </p>
             <v-text-field
               v-model="newPassword"
@@ -337,3 +401,9 @@ async function remove() {
     />
   </v-container>
 </template>
+
+<style scoped>
+.waiting {
+  border-left: 4px solid rgb(var(--v-theme-warning));
+}
+</style>

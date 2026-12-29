@@ -26,11 +26,12 @@ LibreCellar cloud and no account with us: the apps talk only to the server you r
 - **Web app**: the same features in the browser, plus user administration for admins; installs on phones like a
   native app, with barcode scanning through the camera
 - **Statistics** about your collection
+- **Single sign-on** through an OpenID Connect provider, if you have one, and **API keys** for scripts
 
 ## Privacy
 
 Your cellar data and pictures are stored in your own database and folder. The server makes no connections to
-outside services, and the web app loads nothing from other sites. Everything is under your control.
+outside services (only to your OpenID Connect provider, if you set one up), and the web app loads nothing from other sites. Everything is under your control.
 
 ## Running (development)
 
@@ -56,6 +57,7 @@ Environment variables:
 | `LIBRECELLAR_FRONTEND_DIST` | `./frontend/dist` | Built web app served at `/` |
 | `LIBRECELLAR_SESSION_DAYS` | `14` | How long a login stays valid without use |
 | `LIBRECELLAR_CONFIG` | `./config.yaml` | Settings file, see below |
+| `LIBRECELLAR_OIDC_CLIENT_SECRET` | none | Secret for single sign-on, instead of `oidc.client_secret` in the settings file |
 
 Further settings go in `config.yaml` next to `main.py` (copy `config.yaml_sample`). Without that file the
 defaults apply:
@@ -64,6 +66,7 @@ defaults apply:
 | :--- | :--- | :--- |
 | `cors.allow_origins` | none | Origins of other web pages allowed to call the API from a browser. Not needed for the Android app or the web app served by this server. |
 | `cors.allow_credentials` | `false` | Allow cookies and other credentials in such cross-origin requests |
+| `oidc.*` | off | Login through an OpenID Connect provider, see [Single sign-on](#single-sign-on) |
 
 Bottle pictures are limited to 20 MB per upload.
 
@@ -201,7 +204,8 @@ Own profile: `GET/PUT /api/me`, `PUT /api/me/password`, `DELETE /api/me` (body `
 and everything related to it).
 
 User administration (admins): `GET/POST /api/admin/users`, `GET/PUT/DELETE /api/admin/users/{username}`,
-`PUT /api/admin/users/{username}/password` (resets to a password the admin enters and ends the user's web logins).
+`PUT /api/admin/users/{username}/password` (resets to a password the admin enters, ends the user's logins and deletes
+their API keys).
 The list includes per-user statistics (wines, bottles, racks, merchants). The last active admin cannot be deleted,
 demoted or disabled.
 
@@ -212,6 +216,39 @@ uv run python -m backend.cli create-user alice --admin
 uv run python -m backend.cli set-password alice
 uv run python -m backend.cli list-users
 ```
+
+### Single sign-on
+
+The web app can offer "Log in with ..." for an OpenID Connect provider such as Authentik, Keycloak or Authelia.
+Usernames and passwords keep working next to it; the Android app uses those only.
+
+1. At the provider, create a confidential client (authorization code flow, PKCE) with the redirect URI
+   `https://cellar.example.com/api/auth/oidc/callback`.
+2. Fill in the section `oidc` of `config.yaml` (see `config.yaml_sample`), set `enabled: true` and restart the server.
+
+What happens at the first login of a person:
+
+- **An account has the same e-mail address** and the provider says the address is verified: the web app asks once for
+  that account's LibreCellar password and connects the two. The password is needed because users enter their address
+  themselves; otherwise somebody could enter yours and receive your login.
+- **No such account:** a new one is created, but blocked. An admin enables it on the *Users* page, where new accounts
+  are listed under *Waiting for approval*.
+
+New accounts have no password. Their users can set one in their profile, for example for the Android app. There, a
+connected login can also be disconnected, as long as a password remains. Admin rights are never taken from the provider.
+
+### API keys
+
+For scripts and other programs, users create API keys in their profile (or with `POST /api/me/api-keys`): read-only or
+read and write, with an optional expiry date. The key is shown once; the server keeps only a hash.
+
+```bash
+curl -H "Authorization: Bearer lck_..." https://cellar.example.com/api/wines
+```
+
+Keys reach the cellar data (wines, racks, merchants, grapes, pictures), `GET /api/me` and `GET /api/collections`, but
+never sharing, account settings, other keys or the user administration. They stop working when the user is disabled or
+an admin resets the password.
 
 ## Collections and sharing
 

@@ -9,7 +9,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from backend.access import access_map
-from backend.auth import authenticate
+from backend.auth import authenticate_data
 from backend.database import get_db
 from backend.models import Grape, GrapeModel, UserModel, WineModel
 
@@ -49,7 +49,7 @@ def _replace(db: Session, user: UserModel, grapes: list[Grape]) -> None:
 
 
 @router.get('', response_model=list[Grape])
-def get_grapes(user: Annotated[UserModel, Depends(authenticate)], db: Annotated[Session, Depends(get_db)]) -> list[GrapeModel] | list[Grape]:
+def get_grapes(user: Annotated[UserModel, Depends(authenticate_data)], db: Annotated[Session, Depends(get_db)]) -> list[GrapeModel] | list[Grape]:
   """The user's grapes; the built-in defaults while the user has none of their own."""
   return _rows(db, user) or DEFAULTS
 
@@ -57,7 +57,7 @@ def get_grapes(user: Annotated[UserModel, Depends(authenticate)], db: Annotated[
 @router.put('', response_model=list[Grape])
 def put_grapes(
   grapes: list[Grape],
-  user: Annotated[UserModel, Depends(authenticate)],
+  user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
 ) -> list[GrapeModel] | list[Grape]:
   """Replace the whole list. An empty list falls back to the defaults.
@@ -86,7 +86,7 @@ def put_grapes(
 
 
 @router.delete('', status_code=204)
-def reset_grapes(user: Annotated[UserModel, Depends(authenticate)], db: Annotated[Session, Depends(get_db)]) -> Response:
+def reset_grapes(user: Annotated[UserModel, Depends(authenticate_data)], db: Annotated[Session, Depends(get_db)]) -> Response:
   """Go back to the built-in defaults; own grapes still named on a wine are kept."""
   defaults = {g.name.casefold() for g in DEFAULTS}
   in_use = _in_use(db, user)

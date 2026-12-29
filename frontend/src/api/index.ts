@@ -1,5 +1,9 @@
 import { api, apiBlob } from './client'
 import type {
+  ApiKey,
+  LoginMethods,
+  NewApiKey,
+  OidcResult,
   AdminUser,
   CellarLocation,
   Collection,
@@ -32,19 +36,32 @@ export const authApi = {
   login: (username: string, password: string) =>
     api<LoginResponse>('/api/auth/login', { method: 'POST', body: { username, password } }),
   logout: () => api<void>('/api/auth/logout', { method: 'POST' }),
+  methods: () => api<LoginMethods>('/api/auth/methods'),
+  oidcFinish: () => api<OidcResult>('/api/auth/oidc/finish', { method: 'POST' }),
+  oidcLink: (password: string) =>
+    api<OidcResult>('/api/auth/oidc/link', { method: 'POST', body: { password } }),
+  oidcNewAccount: () => api<OidcResult>('/api/auth/oidc/new-account', { method: 'POST' }),
 }
 
 export const profileApi = {
   me: () => api<UserInfo>('/api/me'),
   update: (fields: ProfileFields) => api<UserInfo>('/api/me', { method: 'PUT', body: fields }),
-  changePassword: (current_password: string, new_password: string) =>
+  changePassword: (current_password: string | null, new_password: string) =>
     api<void>('/api/me/password', { method: 'PUT', body: { current_password, new_password } }),
-  deleteAccount: (password: string) =>
+  deleteAccount: (password: string | null) =>
     api<void>('/api/me', { method: 'DELETE', body: { password } }),
+  disconnectOidc: () => api<void>('/api/me/oidc', { method: 'DELETE' }),
   setDefaultCollection: (owner: string | null) =>
     api<UserInfo>('/api/me/default-collection', { method: 'PUT', body: { owner } }),
   setDefaultLocation: (location_id: string | null) =>
     api<UserInfo>('/api/me/default-location', { method: 'PUT', body: { location_id } }),
+}
+
+export const apiKeysApi = {
+  list: () => api<ApiKey[]>('/api/me/api-keys'),
+  create: (key: NewApiKey) =>
+    api<ApiKey & { key: string }>('/api/me/api-keys', { method: 'POST', body: key }),
+  remove: (keyId: string) => api<void>(`/api/me/api-keys/${enc(keyId)}`, { method: 'DELETE' }),
 }
 
 export const grapesApi = {

@@ -39,7 +39,8 @@ from backend.access import (
   require_access,
   resolve_owner,
 )
-from backend.auth import authenticate
+from backend.api_keys import router as api_keys_router
+from backend.auth import authenticate, authenticate_data
 from backend.auth import router as auth_router
 from backend.config import (
   CORS_ALLOW_CREDENTIALS,
@@ -72,6 +73,8 @@ from backend.models import (
   WineModel,
   WineOut,
 )
+from backend.oidc import add_login_cookie
+from backend.sso import router as sso_router
 from backend.users import admin_router, profile_router
 
 
@@ -107,7 +110,11 @@ if CORS_ALLOW_ORIGINS:
     allow_headers=['*'],
   )
 
+add_login_cookie(app)
+
 app.include_router(auth_router)
+app.include_router(sso_router)
+app.include_router(api_keys_router)
 app.include_router(profile_router)
 app.include_router(admin_router)
 app.include_router(grapes_router)
@@ -328,7 +335,7 @@ def health() -> dict[str, str | int]:
 
 # --- Collections ---
 @app.get('/api/collections')
-def get_collections(user: Annotated[UserModel, Depends(authenticate)], db: Annotated[Session, Depends(get_db)]) -> list[Collection]:
+def get_collections(user: Annotated[UserModel, Depends(authenticate_data)], db: Annotated[Session, Depends(get_db)]) -> list[Collection]:
   """The own collection and all collections shared with the user, with the access level."""
   rows = db.execute(
     select(UserModel.username, CollectionShareModel.permission)
@@ -459,7 +466,7 @@ def leave_collection(
 # --- Wines API ---
 @app.get('/api/wines')
 def get_wines(
-  user: Annotated[UserModel, Depends(authenticate)],
+  user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
   page: Annotated[int, Query(ge=1, description='Page number (1-indexed)')] = 1,
   limit: Annotated[int, Query(ge=1, le=100, description='Items per page (default 20)')] = 20,
@@ -470,7 +477,7 @@ def get_wines(
 
 
 @app.get('/api/wines/{id}')
-def get_wine(id: str, user: Annotated[UserModel, Depends(authenticate)], db: Annotated[Session, Depends(get_db)]) -> WineOut:
+def get_wine(id: str, user: Annotated[UserModel, Depends(authenticate_data)], db: Annotated[Session, Depends(get_db)]) -> WineOut:
   """A single wine."""
   wine = _get_owned(db, WineModel, id, user, write=False, not_found='Wine not found')
   return _out(WineOut, wine, access_map(db, user))
@@ -479,7 +486,7 @@ def get_wine(id: str, user: Annotated[UserModel, Depends(authenticate)], db: Ann
 @app.get('/api/wines/barcode/{barcode}')
 def get_wine_by_barcode(
   barcode: str,
-  user: Annotated[UserModel, Depends(authenticate)],
+  user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
   owner: OwnerQuery = None,
 ) -> WineOut:
@@ -501,7 +508,7 @@ def get_wine_by_barcode(
 @app.post('/api/wines', status_code=201)
 def create_wine(
   wine: Wine,
-  user: Annotated[UserModel, Depends(authenticate)],
+  user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
   owner: OwnerQuery = None,
 ) -> WineOut:
@@ -517,7 +524,7 @@ def create_wine(
 def update_wine(
   id: str,
   wine: Wine,
-  user: Annotated[UserModel, Depends(authenticate)],
+  user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
 ) -> WineOut:
   """Replace a wine's details; it stays in its collection."""
@@ -530,7 +537,7 @@ def update_wine(
 
 
 @app.delete('/api/wines/{id}', status_code=204)
-def delete_wine(id: str, user: Annotated[UserModel, Depends(authenticate)], db: Annotated[Session, Depends(get_db)]) -> Response:
+def delete_wine(id: str, user: Annotated[UserModel, Depends(authenticate_data)], db: Annotated[Session, Depends(get_db)]) -> Response:
   """Delete a wine and its pictures, unless another wine uses them."""
   existing = _get_owned(db, WineModel, id, user, write=True, not_found='Wine not found')
   photos = _photos(existing)
@@ -544,7 +551,7 @@ def delete_wine(id: str, user: Annotated[UserModel, Depends(authenticate)], db: 
 @app.post('/api/wines/{wine_id}/decrement')
 def decrement_inventory(
   wine_id: str,
-  user: Annotated[UserModel, Depends(authenticate)],
+  user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
 ) -> DecrementInventoryResponse:
   """Take one bottle; the last one also frees its rack slot."""
@@ -566,7 +573,7 @@ def decrement_inventory(
 @app.post('/api/wines/{wine_id}/increment')
 def increment_inventory(
   wine_id: str,
-  user: Annotated[UserModel, Depends(authenticate)],
+  user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
 ) -> InventoryChangeResponse:
   """Add one bottle."""
@@ -585,7 +592,7 @@ def increment_inventory(
 # --- Cellar Locations & Racks API ---
 @app.get('/api/cellar/locations')
 def get_locations(
-  user: Annotated[UserModel, Depends(authenticate)],
+  user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
   page: Annotated[int, Query(ge=1, description='Page number (1-indexed)')] = 1,
   limit: Annotated[int, Query(ge=1, le=100, description='Items per page (default 20)')] = 20,
@@ -596,7 +603,7 @@ def get_locations(
 
 
 @app.get('/api/cellar/locations/{id}')
-def get_location_by_id(id: str, user: Annotated[UserModel, Depends(authenticate)], db: Annotated[Session, Depends(get_db)]) -> CellarLocationOut:
+def get_location_by_id(id: str, user: Annotated[UserModel, Depends(authenticate_data)], db: Annotated[Session, Depends(get_db)]) -> CellarLocationOut:
   """A single cellar rack."""
   loc = _get_owned(
     db,
@@ -612,7 +619,7 @@ def get_location_by_id(id: str, user: Annotated[UserModel, Depends(authenticate)
 @app.post('/api/cellar/locations', status_code=201)
 def create_location(
   loc: CellarLocation,
-  user: Annotated[UserModel, Depends(authenticate)],
+  user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
   owner: OwnerQuery = None,
 ) -> CellarLocationOut:
@@ -625,7 +632,7 @@ def create_location(
 def update_location(
   id: str,
   loc: CellarLocation,
-  user: Annotated[UserModel, Depends(authenticate)],
+  user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
 ) -> CellarLocationOut:
   """Replace a cellar rack's details; bottles in slots that no longer exist lose their slot."""
@@ -647,7 +654,7 @@ def update_location(
 
 
 @app.delete('/api/cellar/locations/{id}', status_code=204)
-def delete_location(id: str, user: Annotated[UserModel, Depends(authenticate)], db: Annotated[Session, Depends(get_db)]) -> Response:
+def delete_location(id: str, user: Annotated[UserModel, Depends(authenticate_data)], db: Annotated[Session, Depends(get_db)]) -> Response:
   """Delete a cellar rack; its bottles stay, without a rack."""
   existing = _get_owned(
     db,
@@ -670,7 +677,7 @@ def delete_location(id: str, user: Annotated[UserModel, Depends(authenticate)], 
 def assign_slot(
   id: str,
   req: AssignSlotRequest,
-  user: Annotated[UserModel, Depends(authenticate)],
+  user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
 ) -> WineOut:
   """Place a wine in a rack slot, or take it out of its rack.
@@ -699,7 +706,7 @@ def assign_slot(
 # --- Merchants & Suppliers API ---
 @app.get('/api/suppliers')
 def get_suppliers(
-  user: Annotated[UserModel, Depends(authenticate)],
+  user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
   page: Annotated[int, Query(ge=1, description='Page number (1-indexed)')] = 1,
   limit: Annotated[int, Query(ge=1, le=100, description='Items per page (default 20)')] = 20,
@@ -710,7 +717,7 @@ def get_suppliers(
 
 
 @app.get('/api/suppliers/{id}')
-def get_supplier_by_id(id: str, user: Annotated[UserModel, Depends(authenticate)], db: Annotated[Session, Depends(get_db)]) -> SupplierOut:
+def get_supplier_by_id(id: str, user: Annotated[UserModel, Depends(authenticate_data)], db: Annotated[Session, Depends(get_db)]) -> SupplierOut:
   """A single merchant."""
   sup = _get_owned(db, SupplierModel, id, user, write=False, not_found='Merchant not found')
   return _out(SupplierOut, sup, access_map(db, user))
@@ -719,7 +726,7 @@ def get_supplier_by_id(id: str, user: Annotated[UserModel, Depends(authenticate)
 @app.post('/api/suppliers', status_code=201)
 def create_supplier(
   sup: Supplier,
-  user: Annotated[UserModel, Depends(authenticate)],
+  user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
   owner: OwnerQuery = None,
 ) -> SupplierOut:
@@ -735,7 +742,7 @@ def create_supplier(
 def update_supplier(
   id: str,
   sup: Supplier,
-  user: Annotated[UserModel, Depends(authenticate)],
+  user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
 ) -> SupplierOut:
   """Replace a merchant's details."""
@@ -746,7 +753,7 @@ def update_supplier(
 
 
 @app.delete('/api/suppliers/{id}', status_code=204)
-def delete_supplier(id: str, user: Annotated[UserModel, Depends(authenticate)], db: Annotated[Session, Depends(get_db)]) -> Response:
+def delete_supplier(id: str, user: Annotated[UserModel, Depends(authenticate_data)], db: Annotated[Session, Depends(get_db)]) -> Response:
   """Delete a merchant."""
   existing = _get_owned(db, SupplierModel, id, user, write=True, not_found='Merchant not found')
   db.delete(existing)
@@ -761,7 +768,7 @@ ALLOWED_IMAGE_EXTS = {'.jpg', '.jpeg', '.png', '.webp', '.heic'}
 @app.post('/api/images/upload')
 async def upload_image(
   file: Annotated[UploadFile, File()],
-  user: Annotated[UserModel, Depends(authenticate)],
+  user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
   owner: OwnerQuery = None,
 ) -> ImageUploadResponse:
@@ -793,7 +800,7 @@ async def upload_image(
 @app.get('/api/images/{filename}')
 def get_image(
   filename: str,
-  user: Annotated[UserModel, Depends(authenticate)],
+  user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
 ) -> FileResponse:
   """A bottle picture from a visible collection."""
@@ -807,7 +814,7 @@ def get_image(
 @app.delete('/api/images/{filename}', status_code=204)
 def delete_image(
   filename: str,
-  user: Annotated[UserModel, Depends(authenticate)],
+  user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
 ) -> Response:
   """Delete a bottle picture."""

@@ -4,9 +4,12 @@
 
 import hashlib
 import hmac
+import re
 import secrets
+import string
 import threading
 import time
+from dataclasses import dataclass
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
@@ -110,6 +113,33 @@ def new_session_token() -> str:
   return secrets.token_urlsafe(32)
 
 
+# API keys: `lck_<key id>_<secret>`, only letters and digits so a double click selects all of it.
+# The secret is random enough (over 250 bits) for a fast hash
+_KEY_ALPHABET = string.ascii_letters + string.digits
+_KEY_PATTERN = re.compile(r'lck_([A-Za-z0-9]{12})_([A-Za-z0-9]{43})')
+
+
+@dataclass(frozen=True)
+class NewApiKey:
+  """A new API key: `token` goes to the user once, the rest into the database."""
+
+  token: str
+  key_id: str
+  secret_hash: str
+
+
+def new_api_key() -> NewApiKey:
+  """A new random API key."""
+  key_id, secret = (''.join(secrets.choice(_KEY_ALPHABET) for _ in range(n)) for n in (12, 43))
+  return NewApiKey(token=f'lck_{key_id}_{secret}', key_id=key_id, secret_hash=token_digest(secret))
+
+
+def parse_api_key(token: str) -> tuple[str, str] | None:
+  """Key id and hash of the secret of an API key, or None if `token` is not one."""
+  match = _KEY_PATTERN.fullmatch(token)
+  return (match[1], token_digest(match[2])) if match else None
+
+
 def token_digest(token: str) -> str:
-  """Only this digest of a session token is stored, never the token itself."""
+  """Only this digest of a session token (or key secret) is stored, never the token itself."""
   return hashlib.sha256(token.encode()).hexdigest()

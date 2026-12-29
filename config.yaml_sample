@@ -10,3 +10,18 @@ cors:
   # Send cookies and other credentials with cross-origin requests (the apps use bearer
   # tokens, so this is rarely needed). Default: false.
   allow_credentials: false
+
+# Login through an OpenID Connect provider (Authentik, Keycloak, Authelia, ...), in addition to
+# username and password. Default: off. See "Single sign-on" in README.md.
+oidc:
+  enabled: false
+  # Exactly as the provider spells it; its settings are read from <issuer>/.well-known/openid-configuration
+  issuer: https://login.example.com/realms/main
+  client_id: librecellar
+  # Or in the environment variable LIBRECELLAR_OIDC_CLIENT_SECRET
+  client_secret: REPLACE-WITH-THE-CLIENT-SECRET
+  # Address of this server; register it at the provider as redirect URI
+  redirect_uri: https://cellar.example.com/api/auth/oidc/callback
+  scopes: [openid, email, profile]
+  # The button on the login page says "Log in with ..."
+  display_name: Single sign-on

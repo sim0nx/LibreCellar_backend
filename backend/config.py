@@ -3,8 +3,10 @@
 """Server settings from environment variables and the optional config.yaml."""
 
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -39,6 +41,66 @@ if not isinstance(CORS_ALLOW_ORIGINS, list) or not all(isinstance(o, str) for o 
   msg = f"{CONFIG_FILE}: 'cors.allow_origins' must be a list of origins"
   raise ValueError(msg)
 CORS_ALLOW_CREDENTIALS = bool(_cors.get('allow_credentials', False))
+
+
+@dataclass(frozen=True)
+class OidcSettings:
+  """Login through an OpenID Connect provider (section `oidc` of config.yaml)."""
+
+  issuer: str
+  client_id: str
+  client_secret: str
+  redirect_uri: str
+  scopes: tuple[str, ...]
+  display_name: str
+
+
+def _https_url(name: str, value: object) -> str:
+  """Check an address from the settings: https, or plain http on this machine for development."""
+  url = urlsplit(value) if isinstance(value, str) else None
+  if url is None or not url.hostname or not (url.scheme == 'https' or (url.scheme == 'http' and url.hostname in {'localhost', '127.0.0.1'})):
+    msg = f"{CONFIG_FILE}: 'oidc.{name}' must be an https:// address"
+    raise ValueError(msg)
+  return str(value)
+
+
+def _oidc_settings(raw: object) -> OidcSettings | None:
+  """The `oidc` section, or None when it is missing or not enabled."""
+  if raw is None:
+    return None
+  if not isinstance(raw, dict):
+    msg = f"{CONFIG_FILE}: 'oidc' must be a mapping"
+    raise TypeError(msg)
+  if unknown := set(raw) - {'enabled', 'issuer', 'client_id', 'client_secret', 'redirect_uri', 'scopes', 'display_name'}:
+    msg = f"{CONFIG_FILE}: unknown settings in 'oidc': {', '.join(sorted(map(str, unknown)))}"
+    raise ValueError(msg)
+  if raw.get('enabled') is not True:
+    return None
+  secret = os.getenv('LIBRECELLAR_OIDC_CLIENT_SECRET') or raw.get('client_secret')
+  if not raw.get('client_id') or not secret:
+    msg = f"{CONFIG_FILE}: 'oidc' needs client_id and client_secret (or LIBRECELLAR_OIDC_CLIENT_SECRET)"
+    raise ValueError(msg)
+  scopes = raw.get('scopes', ['openid', 'email', 'profile'])
+  if not isinstance(scopes, list) or 'openid' not in scopes:
+    msg = f"{CONFIG_FILE}: 'oidc.scopes' must be a list with openid in it"
+    raise ValueError(msg)
+  redirect_uri = _https_url('redirect_uri', raw.get('redirect_uri'))
+  if urlsplit(redirect_uri).path != OIDC_CALLBACK_PATH:
+    msg = f"{CONFIG_FILE}: 'oidc.redirect_uri' must end with {OIDC_CALLBACK_PATH}"
+    raise ValueError(msg)
+  return OidcSettings(
+    issuer=_https_url('issuer', raw.get('issuer')),
+    client_id=str(raw['client_id']),
+    client_secret=str(secret),
+    redirect_uri=redirect_uri,
+    scopes=tuple(map(str, scopes)),
+    display_name=str(raw.get('display_name') or 'Single sign-on'),
+  )
+
+
+OIDC_CALLBACK_PATH = '/api/auth/oidc/callback'
+# None: only local accounts
+OIDC = _oidc_settings(_config.get('oidc'))
 
 # Largest bottle picture accepted by POST /api/images/upload
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024

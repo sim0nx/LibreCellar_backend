@@ -6,7 +6,7 @@ import enum
 from datetime import UTC, datetime
 from typing import Annotated, Literal, overload
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field
+from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, EmailStr, Field
 from sqlalchemy import (
   Boolean,
   DateTime,
@@ -18,6 +18,7 @@ from sqlalchemy import (
   String,
   Text,
   UniqueConstraint,
+  false,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -59,9 +60,12 @@ class UserModel(Base):
 
   id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
   username: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
-  password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+  # NULL: no password, the user logs in through the OIDC provider only
+  password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
   is_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
   is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+  # New account from an OIDC login that no admin has enabled yet (is_active is false then)
+  awaiting_approval: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
   # Collection that receives new entries (e.g. a household collection shared read/write);
   # NULL means the user's own collection
   default_owner_id: Mapped[int | None] = mapped_column(ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
@@ -85,6 +89,54 @@ class UserSessionModel(Base):
   user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True, nullable=False)
   token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
   created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+  expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class ApiKeyModel(Base):
+  """A key for scripts and other programs to use the API as the user; only the SHA-256 of its secret part is stored."""
+
+  __tablename__ = 'api_keys'
+
+  id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+  user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True, nullable=False)
+  name: Mapped[str] = mapped_column(String(100), nullable=False)
+  # Public part of the key (`lck_<key_id>_<secret>`), shown so the user can tell keys apart
+  key_id: Mapped[str] = mapped_column(String(16), unique=True, index=True, nullable=False)
+  secret_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+  can_write: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+  created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+  expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+  last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class OidcIdentityModel(Base):
+  """Connects a login at the OIDC provider (issuer and subject never change) with a user."""
+
+  __tablename__ = 'oidc_identities'
+  __table_args__ = (UniqueConstraint('issuer', 'subject'),)
+
+  id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+  user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True, nullable=False)
+  issuer: Mapped[str] = mapped_column(String(255), nullable=False)
+  subject: Mapped[str] = mapped_column(String(255), nullable=False)
+  created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class OidcTicketModel(Base):
+  """A login the provider confirmed, until the web app picks it up; the browser holds the ticket."""
+
+  __tablename__ = 'oidc_tickets'
+
+  token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+  issuer: Mapped[str] = mapped_column(String(255), nullable=False)
+  subject: Mapped[str] = mapped_column(String(255), nullable=False)
+  # Only an address verified by the provider
+  email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+  username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+  first_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+  last_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+  # Wrong passwords entered while connecting a local account
+  attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
   expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
@@ -366,6 +418,10 @@ class UserInfo(BaseModel):
   first_name: str | None = None
   last_name: str | None = None
   email: str | None = None
+  # False: the user logs in through the OIDC provider only
+  has_password: bool = True
+  # The account is connected with a login at the OIDC provider
+  oidc_connected: bool = False
   created_at: UtcDatetime | None = None
   last_activity_at: UtcDatetime | None = None
 
@@ -381,7 +437,8 @@ class ProfileUpdate(BaseModel):
 class AccountDeletion(BaseModel):
   """Request to delete the own account."""
 
-  password: str  # confirms deleting the account and everything in it
+  # Confirms deleting the account and everything in it; none for accounts without a password
+  password: str | None = None
 
 
 class LoginRequest(BaseModel):
@@ -397,6 +454,63 @@ class LoginResponse(BaseModel):
   token: str
   expires_at: UtcDatetime
   user: UserInfo
+
+
+class OidcProviderInfo(BaseModel):
+  """The OIDC provider as offered on the login page."""
+
+  name: str
+
+
+class LoginMethods(BaseModel):
+  """Ways to log in besides username and password."""
+
+  oidc: OidcProviderInfo | None = None
+
+
+class OidcResult(BaseModel):
+  """Outcome of a login through the OIDC provider.
+
+  "ok": logged in, see `login`. "link": local accounts have the same e-mail address, the password
+  of one connects it. "pending": the account waits for an admin. "disabled": an admin blocked it.
+  """
+
+  status: Literal['ok', 'link', 'pending', 'disabled']
+  login: LoginResponse | None = None
+  email: str | None = None
+
+
+class OidcLinkRequest(BaseModel):
+  """Password of the local account to connect with the OIDC login."""
+
+  password: str
+
+
+class ApiKeyCreate(BaseModel):
+  """A new API key."""
+
+  name: str = Field(min_length=1, max_length=100)
+  can_write: bool = False
+  expires_at: AwareDatetime | None = None
+
+
+class ApiKeyInfo(BaseModel):
+  """An API key as shown to its owner; the key itself cannot be shown again."""
+
+  model_config = ConfigDict(from_attributes=True)
+
+  key_id: str
+  name: str
+  can_write: bool
+  created_at: UtcDatetime
+  expires_at: UtcDatetime | None = None
+  last_used_at: UtcDatetime | None = None
+
+
+class ApiKeyCreated(ApiKeyInfo):
+  """A new API key, the only time the key itself is returned."""
+
+  key: str
 
 
 class UserStats(BaseModel):
@@ -417,6 +531,10 @@ class AdminUserView(BaseModel):
   email: str | None = None
   is_admin: bool
   is_active: bool
+  # New account from an OIDC login; enabling it lets the user in
+  awaiting_approval: bool = False
+  has_password: bool = True
+  oidc_connected: bool = False
   created_at: UtcDatetime
   last_activity_at: UtcDatetime | None = None
   stats: UserStats
@@ -464,7 +582,8 @@ class UserCreate(BaseModel):
 class PasswordChange(BaseModel):
   """Change of the own password."""
 
-  current_password: str
+  # None for accounts without a password, which set their first one
+  current_password: str | None = None
   new_password: str = Field(min_length=8)
 
 

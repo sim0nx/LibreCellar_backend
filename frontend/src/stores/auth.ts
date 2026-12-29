@@ -3,7 +3,7 @@ import { defineStore } from 'pinia'
 
 import { authApi, profileApi } from '@/api'
 import { ApiError, getToken, setToken } from '@/api/client'
-import type { UserInfo } from '@/api/types'
+import type { LoginResponse, UserInfo } from '@/api/types'
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<UserInfo | null>(null)
@@ -21,7 +21,11 @@ export const useAuthStore = defineStore('auth', () => {
   })
 
   async function login(username: string, password: string) {
-    const resp = await authApi.login(username, password)
+    adopt(await authApi.login(username, password))
+  }
+
+  /** Takes over a new session from any kind of login. */
+  function adopt(resp: LoginResponse) {
     setToken(resp.token)
     token.value = resp.token
     user.value = resp.user
@@ -75,6 +79,7 @@ export const useAuthStore = defineStore('auth', () => {
     isAdmin,
     displayName,
     login,
+    adopt,
     restore,
     refresh,
     setDefaultLocation,
