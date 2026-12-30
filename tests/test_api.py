@@ -476,3 +476,20 @@ def test_shares_report_their_date_in_utc(client: TestClient) -> None:
   listed = client.get('/api/shares', auth=auth('alice')).json()[0]['created_at']
   assert created == listed
   assert datetime.fromisoformat(listed).tzinfo == UTC
+
+
+@pytest.mark.parametrize(('method', 'path'), [('PUT', '/api/cellar/locations/l1'), ('POST', '/api/cellar/locations')])
+def test_shrinking_a_rack_frees_slots_that_are_gone(client: TestClient, method: str, path: str) -> None:
+  client.post('/api/cellar/locations', json=LOC, auth=auth('alice'))
+  for wine_id, row, column in (('kept', 1, 2), ('row-gone', 3, 0), ('column-gone', 0, 5)):
+    client.post('/api/wines', json={**WINE, 'id': wine_id}, auth=auth('alice'))
+    slot = {'wine_id': wine_id, 'location_id': 'l1', 'slot_row': row, 'slot_column': column}
+    assert client.post('/api/cellar/locations/l1/assign-slot', json=slot, auth=auth('alice')).status_code == 200
+
+  assert client.request(method, path, json={**LOC, 'rows': 2, 'columns': 3}, auth=auth('alice')).is_success
+
+  wines = {w['id']: w for w in client.get('/api/wines', auth=auth('alice')).json()}
+  assert (wines['kept']['slot_row'], wines['kept']['slot_column'], wines['kept']['slot_label']) == (1, 2, 'Row 2, Slot 3')
+  for gone in ('row-gone', 'column-gone'):
+    assert wines[gone]['location_id'] == 'l1'
+    assert (wines[gone]['slot_row'], wines[gone]['slot_column'], wines[gone]['slot_label']) == (None, None, None)

@@ -410,6 +410,13 @@ def _clear_slot(wine: WineModel, *, keep_location: bool = False) -> None:
   wine.slot_row = wine.slot_column = wine.slot_label = None
 
 
+def _clear_missing_slots(db: Session, rack: CellarLocationModel) -> None:
+  # Bottles in slots that no longer exist after shrinking stay in the rack, without a slot
+  for wine in db.scalars(select(WineModel).where(WineModel.location_id == rack.id)):
+    if (wine.slot_row is not None and wine.slot_row >= rack.rows) or (wine.slot_column is not None and wine.slot_column >= rack.columns):
+      _clear_slot(wine, keep_location=True)
+
+
 def _save_wine(db: Session, user: UserModel, wine: WineModel, old_photos: AbstractSet[str] = frozenset()) -> WineOut:
   _adopt_image(db, user, wine)
   # Pictures that were replaced or removed
@@ -890,6 +897,8 @@ def create_location(
 ) -> CellarLocationOut:
   """Create a cellar rack, or update it if its id already exists.
 
+  When updating, bottles in slots that no longer exist lose their slot.
+
   Args:
     loc: The rack; an existing one with its id is overwritten and stays in its collection.
     user: The authenticated user.
@@ -900,6 +909,7 @@ def create_location(
     The saved rack.
   """
   row = _upsert(db, user, CellarLocationModel, loc, _target_owner(db, user, owner))
+  _clear_missing_slots(db, row)
   return _save(db, user, row, CellarLocationOut)
 
 
@@ -931,10 +941,7 @@ def update_location(
   )
   for key, val in loc.model_dump(exclude={'id'}).items():
     setattr(existing, key, val)
-  # Bottles in slots that no longer exist after shrinking stay in the rack, without a slot
-  for wine in db.scalars(select(WineModel).where(WineModel.location_id == id)):
-    if (wine.slot_row is not None and wine.slot_row >= existing.rows) or (wine.slot_column is not None and wine.slot_column >= existing.columns):
-      _clear_slot(wine, keep_location=True)
+  _clear_missing_slots(db, existing)
   return _save(db, user, existing, CellarLocationOut)
 
 
