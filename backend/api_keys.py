@@ -25,14 +25,31 @@ MAX_KEYS = 50
 
 @router.get('')
 def list_api_keys(user: Annotated[UserModel, Depends(authenticate)], db: Annotated[Session, Depends(get_db)]) -> list[ApiKeyInfo]:
-  """The own API keys, newest first."""
+  """The own API keys, newest first.
+
+  Args:
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    The keys.
+  """
   keys = db.scalars(select(ApiKeyModel).where(ApiKeyModel.user_id == user.id).order_by(ApiKeyModel.created_at.desc(), ApiKeyModel.id.desc()))
   return [ApiKeyInfo.model_validate(k) for k in keys]
 
 
 @router.post('', status_code=201)
 def create_api_key(req: ApiKeyCreate, user: Annotated[UserModel, Depends(authenticate)], db: Annotated[Session, Depends(get_db)]) -> ApiKeyCreated:
-  """Create an API key. The answer is the only time the key itself is shown."""
+  """Create an API key. The answer is the only time the key itself is shown.
+
+  Args:
+    req: Name, permission and expiry of the key.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    The key.
+  """
   if req.expires_at is not None and req.expires_at <= datetime.now(UTC):
     raise HTTPException(status_code=422, detail='The expiry date must be in the future')
   if (db.scalar(select(func.count()).select_from(ApiKeyModel).where(ApiKeyModel.user_id == user.id)) or 0) >= MAX_KEYS:
@@ -53,7 +70,16 @@ def create_api_key(req: ApiKeyCreate, user: Annotated[UserModel, Depends(authent
 
 @router.delete('/{key_id}', status_code=204)
 def delete_api_key(key_id: str, user: Annotated[UserModel, Depends(authenticate)], db: Annotated[Session, Depends(get_db)]) -> Response:
-  """Delete an own API key; it stops working at once."""
+  """Delete an own API key; it stops working at once.
+
+  Args:
+    key_id: Public part of the key.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    An empty response.
+  """
   key = db.scalar(select(ApiKeyModel).where(ApiKeyModel.key_id == key_id, ApiKeyModel.user_id == user.id))
   if key is None:
     raise HTTPException(status_code=404, detail='API key not found')

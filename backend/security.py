@@ -47,7 +47,14 @@ def verify_password(password: str, password_hash: str) -> bool:
 
 
 def needs_rehash(password_hash: str) -> bool:
-  """True for argon2 hashes with outdated parameters."""
+  """True for argon2 hashes with outdated parameters.
+
+  Args:
+    password_hash: The stored argon2 hash.
+
+  Returns:
+    Whether the password should be hashed again.
+  """
   try:
     return _hasher.check_needs_rehash(password_hash)
   except InvalidHashError:
@@ -64,6 +71,9 @@ class CredentialCache:
   The Android app sends username/password with every request; running argon2 for each of
   them would make every list page cost tens of milliseconds of CPU. Entries are keyed by
   the stored hash, so changing or resetting a password invalidates them immediately.
+
+  Args:
+    ttl_seconds: How long an entry counts.
   """
 
   def __init__(self, ttl_seconds: float = 300.0) -> None:
@@ -109,7 +119,11 @@ credential_cache = CredentialCache()
 
 
 def new_session_token() -> str:
-  """A new random web app session token."""
+  """A new random web app session token.
+
+  Returns:
+    The token.
+  """
   return secrets.token_urlsafe(32)
 
 
@@ -121,7 +135,13 @@ _KEY_PATTERN = re.compile(r'lck_([A-Za-z0-9]{12})_([A-Za-z0-9]{43})')
 
 @dataclass(frozen=True)
 class NewApiKey:
-  """A new API key: `token` goes to the user once, the rest into the database."""
+  """A new API key: `token` goes to the user once, the rest into the database.
+
+  Attributes:
+    token: The whole key.
+    key_id: Public part of the key.
+    secret_hash: SHA-256 of its secret part.
+  """
 
   token: str
   key_id: str
@@ -129,17 +149,37 @@ class NewApiKey:
 
 
 def new_api_key() -> NewApiKey:
-  """A new random API key."""
+  """A new random API key.
+
+  Returns:
+    The key.
+  """
   key_id, secret = (''.join(secrets.choice(_KEY_ALPHABET) for _ in range(n)) for n in (12, 43))
   return NewApiKey(token=f'lck_{key_id}_{secret}', key_id=key_id, secret_hash=token_digest(secret))
 
 
 def parse_api_key(token: str) -> tuple[str, str] | None:
-  """Key id and hash of the secret of an API key, or None if `token` is not one."""
+  """Key id and hash of the secret of an API key, or None if `token` is not one.
+
+  Args:
+    token: The bearer token.
+
+  Returns:
+    Key id and hash of the secret, or None.
+  """
   match = _KEY_PATTERN.fullmatch(token)
-  return (match[1], token_digest(match[2])) if match else None
+  if match is None:
+    return None
+  return str(match.group(1)), token_digest(str(match.group(2)))
 
 
 def token_digest(token: str) -> str:
-  """Only this digest of a session token (or key secret) is stored, never the token itself."""
+  """Only this digest of a session token (or key secret) is stored, never the token itself.
+
+  Args:
+    token: The session token or key secret.
+
+  Returns:
+    The SHA-256 digest (hex).
+  """
   return hashlib.sha256(token.encode()).hexdigest()

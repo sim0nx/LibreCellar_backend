@@ -21,7 +21,11 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
 def alembic_config() -> Config:
-  """Alembic settings: a local alembic.ini if present, else the shipped alembic.ini_sample."""
+  """Alembic settings: a local alembic.ini if present, else the shipped alembic.ini_sample.
+
+  Returns:
+    The settings.
+  """
   root = Path(__file__).resolve().parent.parent
   ini = root / 'alembic.ini'
   return Config(str(ini if ini.is_file() else root / 'alembic.ini_sample'))

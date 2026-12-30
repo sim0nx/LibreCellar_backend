@@ -37,10 +37,25 @@ def _rows(db: Session, user: UserModel) -> list[GrapeModel]:
 
 
 def _in_use(db: Session, user: UserModel) -> set[str]:
-  """Grapes (casefolded) named on any wine the user can see, also wines without bottles left."""
+  """Grapes (casefolded) named on any wine the user can see, also wines without bottles left.
+
+  Args:
+    db: Database session.
+    user: The authenticated user.
+
+  Returns:
+    The grape names.
+  """
   owner_ids = list(access_map(db, user))
   varietals = db.scalars(select(WineModel.varietal).where(WineModel.owner_id.in_(owner_ids), WineModel.varietal.is_not(None)))
-  return {g.strip().casefold() for v in varietals if v for g in v.split(',') if g.strip()}
+  grapes = set()
+  for varietal in varietals:
+    if varietal is None:
+      continue
+    for grape in varietal.split(','):
+      if grape.strip():
+        grapes.add(grape.strip().casefold())
+  return grapes
 
 
 def _replace(db: Session, user: UserModel, grapes: list[Grape]) -> None:
@@ -50,7 +65,15 @@ def _replace(db: Session, user: UserModel, grapes: list[Grape]) -> None:
 
 @router.get('', response_model=list[Grape])
 def get_grapes(user: Annotated[UserModel, Depends(authenticate_data)], db: Annotated[Session, Depends(get_db)]) -> list[GrapeModel] | list[Grape]:
-  """The user's grapes; the built-in defaults while the user has none of their own."""
+  """The user's grapes; the built-in defaults while the user has none of their own.
+
+  Args:
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    The grapes.
+  """
   return _rows(db, user) or DEFAULTS
 
 
@@ -63,6 +86,14 @@ def put_grapes(
   """Replace the whole list. An empty list falls back to the defaults.
 
   Grapes still named on a wine cannot be removed (changing their colour is fine).
+
+  Args:
+    grapes: The new list.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    The new list.
   """
   seen: set[str] = set()
   for g in grapes:
@@ -87,7 +118,15 @@ def put_grapes(
 
 @router.delete('', status_code=204)
 def reset_grapes(user: Annotated[UserModel, Depends(authenticate_data)], db: Annotated[Session, Depends(get_db)]) -> Response:
-  """Go back to the built-in defaults; own grapes still named on a wine are kept."""
+  """Go back to the built-in defaults; own grapes still named on a wine are kept.
+
+  Args:
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    An empty response.
+  """
   defaults = {g.name.casefold() for g in DEFAULTS}
   in_use = _in_use(db, user)
   keep = [Grape.model_validate(r) for r in _rows(db, user) if r.name.casefold() in in_use and r.name.casefold() not in defaults]

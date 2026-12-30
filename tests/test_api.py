@@ -272,12 +272,12 @@ def test_server_manages_slots_and_stock(client: TestClient) -> None:
 
 def test_server_cleans_up_unused_pictures(client: TestClient) -> None:
   def upload() -> str:
-    filename: str = client.post(
+    response = client.post(
       '/api/images/upload',
       files={'file': ('x.jpg', b'img', 'image/jpeg')},
       auth=auth('alice'),
-    ).json()['filename']
-    return filename
+    )
+    return str(response.json()['filename'])
 
   first, second = upload(), upload()
   client.post('/api/wines', json={**WINE, 'photo_url': first}, auth=auth('alice'))
@@ -290,12 +290,12 @@ def test_server_cleans_up_unused_pictures(client: TestClient) -> None:
 
 def test_back_label_picture(client: TestClient) -> None:
   def upload(name: str) -> str:
-    filename: str = client.post(
+    response = client.post(
       '/api/images/upload',
       files={'file': ('x.jpg', b'img', 'image/jpeg')},
       auth=auth(name),
-    ).json()['filename']
-    return filename
+    )
+    return str(response.json()['filename'])
 
   def exists(filename: str, name: str = 'alice') -> bool:
     return client.get(f'/api/images/{filename}', auth=auth(name)).status_code == 200
@@ -385,7 +385,8 @@ def cors_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest
   config = tmp_path / 'config.yaml'
   config.write_text('cors:\n  allow_origins:\n    - https://cellar.example.com\n')
   monkeypatch.setenv('LIBRECELLAR_CONFIG', str(config))
-  cors: TestClient = request.getfixturevalue('client')
+  cors = request.getfixturevalue('client')
+  assert isinstance(cors, TestClient)
   return cors
 
 
@@ -460,3 +461,10 @@ def test_health_reports_versions(client: TestClient) -> None:
     'api_version': API_VERSION,
   }
   assert client.get('/openapi.json').json()['info']['version'] == __version__
+
+
+def test_api_description_has_no_code_documentation(client: TestClient) -> None:
+  text = client.get('/openapi.json').text
+  assert 'Create a wine, or update it if its id already exists.' in text
+  for section in ('Args:', 'Returns:', 'Raises:', 'Yields:', 'Attributes:'):
+    assert section not in text

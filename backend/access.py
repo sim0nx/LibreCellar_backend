@@ -22,7 +22,12 @@ OWNER = 'owner'
 
 @dataclass(frozen=True)
 class Access:
-  """A user's access to one collection."""
+  """A user's access to one collection.
+
+  Attributes:
+    owner: Username of the collection's owner.
+    permission: "owner", "write" or "read".
+  """
 
   owner: str  # username of the collection owner
   permission: str  # "owner", "write" or "read"
@@ -34,7 +39,15 @@ class Access:
 
 
 def access_map(db: Session, user: UserModel) -> dict[int, Access]:
-  """All collections visible to `user`, keyed by owner id (including the user's own)."""
+  """All collections visible to `user`, keyed by owner id (including the user's own).
+
+  Args:
+    db: Database session.
+    user: The authenticated user.
+
+  Returns:
+    Owner id and access of each collection.
+  """
   rows = db.execute(
     select(UserModel.id, UserModel.username, CollectionShareModel.permission)
     .join(CollectionShareModel, CollectionShareModel.owner_id == UserModel.id)
@@ -46,7 +59,16 @@ def access_map(db: Session, user: UserModel) -> dict[int, Access]:
 
 
 def permission_on(db: Session, user: UserModel, owner_id: int) -> str | None:
-  """Return "owner", "write", "read" or None if `user` cannot access `owner_id`'s collection."""
+  """Return "owner", "write", "read" or None if `user` cannot access `owner_id`'s collection.
+
+  Args:
+    db: Database session.
+    user: The authenticated user.
+    owner_id: User id of the collection's owner.
+
+  Returns:
+    The permission, or None.
+  """
   if user.id == owner_id:
     return OWNER
   share = db.scalar(
@@ -59,7 +81,15 @@ def permission_on(db: Session, user: UserModel, owner_id: int) -> str | None:
 
 
 def require_access(db: Session, user: UserModel, owner_id: int, *, write: bool, not_found: str) -> None:
-  """Raise 404 if the collection is not visible to `user`, 403 if it is read-only."""
+  """Raise 404 if the collection is not visible to `user`, 403 if it is read-only.
+
+  Args:
+    db: Database session.
+    user: The authenticated user.
+    owner_id: User id of the collection's owner.
+    write: Whether write access is needed.
+    not_found: Error message if there is nothing to see for the user.
+  """
   perm = permission_on(db, user, owner_id)
   if perm is None:
     # Do not reveal that the object exists in someone else's collection
@@ -72,8 +102,18 @@ def require_access(db: Session, user: UserModel, owner_id: int, *, write: bool, 
 
 
 def resolve_owner(db: Session, user: UserModel, owner: str | None, *, write: bool) -> UserModel:
-  """Resolve an explicit `owner` query parameter (username) to the collection owner."""
-  if not owner or owner == user.username:
+  """Resolve an explicit `owner` query parameter (username) to the collection owner.
+
+  Args:
+    db: Database session.
+    user: The authenticated user.
+    owner: The username, or none for the own collection.
+    write: Whether write access is needed.
+
+  Returns:
+    The owner.
+  """
+  if owner in {None, '', user.username}:
     return user
   owner_user = db.scalar(select(UserModel).where(UserModel.username == owner))
   if owner_user is None:
@@ -83,7 +123,15 @@ def resolve_owner(db: Session, user: UserModel, owner: str | None, *, write: boo
 
 
 def default_owner(db: Session, user: UserModel) -> UserModel:
-  """Collection that receives new entries: the user's chosen default if still writable, else their own."""
+  """Collection that receives new entries: the user's chosen default if still writable, else their own.
+
+  Args:
+    db: Database session.
+    user: The authenticated user.
+
+  Returns:
+    The owner of that collection.
+  """
   if user.default_owner_id is None or user.default_owner_id == user.id:
     return user
   perm = permission_on(db, user, user.default_owner_id)
@@ -93,7 +141,15 @@ def default_owner(db: Session, user: UserModel) -> UserModel:
 
 
 def default_location(db: Session, user: UserModel) -> str | None:
-  """Id of the user's default cellar rack, or None if none is chosen or it is no longer visible."""
+  """Id of the user's default cellar rack, or None if none is chosen or it is no longer visible.
+
+  Args:
+    db: Database session.
+    user: The authenticated user.
+
+  Returns:
+    The id, or None.
+  """
   if user.default_location_id is None:
     return None
   location = db.get(CellarLocationModel, user.default_location_id)

@@ -72,7 +72,12 @@ def profile_of(db: Session, user: UserModel) -> UserInfo:
 
 
 def delete_user_and_data(db: Session, user: UserModel) -> None:
-  """Delete a user and everything that belongs to them: collection, pictures, shares, logins."""
+  """Delete a user and everything that belongs to them: collection, pictures, shares, logins.
+
+  Args:
+    db: Database session.
+    user: The user to delete.
+  """
   for model in (
     WineModel,
     CellarLocationModel,
@@ -93,7 +98,7 @@ def delete_user_and_data(db: Session, user: UserModel) -> None:
 
 
 def _other_active_admins(db: Session, user: UserModel) -> int:
-  return db.scalar(  # type: ignore[return-value]  # COUNT(*) is never NULL
+  return db.scalars(
     select(func.count())
     .select_from(UserModel)
     .where(
@@ -101,11 +106,17 @@ def _other_active_admins(db: Session, user: UserModel) -> int:
       UserModel.is_active.is_(True),
       UserModel.id != user.id,
     )
-  )
+  ).one()
 
 
 def _require_other_admin(db: Session, user: UserModel, action: str) -> None:
-  """There must always be at least one active admin."""
+  """There must always be at least one active admin.
+
+  Args:
+    db: Database session.
+    user: The user about to change.
+    action: What is about to happen, for the error message.
+  """
   if user.is_admin and user.is_active and _other_active_admins(db, user) == 0:
     raise HTTPException(status_code=400, detail=f'Cannot {action} the last active administrator')
 
@@ -119,9 +130,7 @@ def _get_user(db: Session, username: str) -> UserModel:
 
 def _stats(db: Session, user_id: int) -> UserStats:
   def count(model: type[WineModel | CellarLocationModel | SupplierModel]) -> int:
-    return db.scalar(  # type: ignore[return-value]  # COUNT(*) is never NULL
-      select(func.count()).select_from(model).where(model.owner_id == user_id)
-    )
+    return db.scalars(select(func.count()).select_from(model).where(model.owner_id == user_id)).one()
 
   bottles = db.scalar(select(func.coalesce(func.sum(WineModel.quantity), 0)).where(WineModel.owner_id == user_id))
   return UserStats(
@@ -152,7 +161,15 @@ def _admin_view(db: Session, user: UserModel) -> AdminUserView:
 # --- Own profile ---
 @profile_router.get('')
 def get_me(user: Annotated[UserModel, Depends(authenticate_data)], db: Annotated[Session, Depends(get_db)]) -> UserInfo:
-  """The own profile."""
+  """The own profile.
+
+  Args:
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    The profile.
+  """
   return profile_of(db, user)
 
 
@@ -162,10 +179,19 @@ def update_me(
   user: Annotated[UserModel, Depends(authenticate)],
   db: Annotated[Session, Depends(get_db)],
 ) -> UserInfo:
-  """Change the own name and e-mail address."""
+  """Change the own name and e-mail address.
+
+  Args:
+    req: The new details.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    The profile.
+  """
   user.first_name = req.first_name or None
   user.last_name = req.last_name or None
-  user.email = str(req.email) if req.email else None
+  user.email = str(req.email) if req.email is not None else None
   db.commit()
   return profile_of(db, user)
 
@@ -176,7 +202,16 @@ def set_default_collection(
   user: Annotated[UserModel, Depends(authenticate)],
   db: Annotated[Session, Depends(get_db)],
 ) -> UserInfo:
-  """Choose the collection new entries go to, e.g. a household collection shared read/write."""
+  """Choose the collection new entries go to, e.g. a household collection shared read/write.
+
+  Args:
+    req: Owner of the collection.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    The profile.
+  """
   target = resolve_owner(db, user, req.owner, write=True)
   user.default_owner_id = None if target.id == user.id else target.id
   db.commit()
@@ -189,7 +224,16 @@ def set_default_location(
   user: Annotated[UserModel, Depends(authenticate)],
   db: Annotated[Session, Depends(get_db)],
 ) -> UserInfo:
-  """Choose the cellar rack the apps show first (own or shared); `null` clears the choice."""
+  """Choose the cellar rack the apps show first (own or shared); `null` clears the choice.
+
+  Args:
+    req: Id of the rack.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    The profile.
+  """
   if req.location_id is not None:
     rack = db.get(CellarLocationModel, req.location_id)
     if rack is None:
@@ -207,7 +251,17 @@ def change_password(
   user: Annotated[UserModel, Depends(authenticate)],
   db: Annotated[Session, Depends(get_db)],
 ) -> Response:
-  """Change the own password; requires the current one, or a recent login if there is none yet."""
+  """Change the own password; requires the current one, or a recent login if there is none yet.
+
+  Args:
+    req: The current and the new password.
+    request: The current request.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    An empty response.
+  """
   confirm_identity(request, db, user, req.current_password, 'Current password is incorrect')
   user.password_hash = hash_password(req.new_password)
   # Other web logins end; this one stays (the Android app must use the new password)
@@ -223,7 +277,17 @@ def delete_me(
   user: Annotated[UserModel, Depends(authenticate)],
   db: Annotated[Session, Depends(get_db)],
 ) -> Response:
-  """Delete the own account and everything related to it. Requires the current password."""
+  """Delete the own account and everything related to it. Requires the current password.
+
+  Args:
+    req: The password, to confirm.
+    request: The current request.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    An empty response.
+  """
   confirm_identity(request, db, user, req.password, 'Password is incorrect')
   _require_other_admin(db, user, 'delete')
   delete_user_and_data(db, user)
@@ -235,7 +299,15 @@ def disconnect_oidc(
   user: Annotated[UserModel, Depends(authenticate)],
   db: Annotated[Session, Depends(get_db)],
 ) -> Response:
-  """Disconnect the login at the OIDC provider; not if it is the only way to log in."""
+  """Disconnect the login at the OIDC provider; not if it is the only way to log in.
+
+  Args:
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    An empty response.
+  """
   if user.password_hash is None:
     raise HTTPException(status_code=409, detail='Set a password first, or you could not log in any more')
   db.execute(delete(OidcIdentityModel).where(OidcIdentityModel.user_id == user.id))
@@ -246,7 +318,15 @@ def disconnect_oidc(
 # --- User administration ---
 @admin_router.get('')
 def list_users(_admin: Annotated[UserModel, Depends(require_admin)], db: Annotated[Session, Depends(get_db)]) -> list[AdminUserView]:
-  """All users, with the size of their collections."""
+  """All users, with the size of their collections.
+
+  Args:
+    _admin: The admin making the request.
+    db: Database session.
+
+  Returns:
+    The users, by username.
+  """
   users = db.scalars(select(UserModel).order_by(UserModel.username)).all()
   return [_admin_view(db, u) for u in users]
 
@@ -257,7 +337,16 @@ def create_user(
   _admin: Annotated[UserModel, Depends(require_admin)],
   db: Annotated[Session, Depends(get_db)],
 ) -> AdminUserView:
-  """Create a user."""
+  """Create a user.
+
+  Args:
+    req: The new user.
+    _admin: The admin making the request.
+    db: Database session.
+
+  Returns:
+    The user.
+  """
   if db.scalar(select(UserModel).where(UserModel.username == req.username)):
     raise HTTPException(status_code=409, detail='Username already exists')
   new_user = UserModel(
@@ -266,7 +355,7 @@ def create_user(
     is_admin=req.is_admin,
     first_name=req.first_name or None,
     last_name=req.last_name or None,
-    email=str(req.email) if req.email else None,
+    email=str(req.email) if req.email is not None else None,
   )
   db.add(new_user)
   db.commit()
@@ -279,7 +368,16 @@ def get_user(
   _admin: Annotated[UserModel, Depends(require_admin)],
   db: Annotated[Session, Depends(get_db)],
 ) -> AdminUserView:
-  """A single user."""
+  """A single user.
+
+  Args:
+    username: The username.
+    _admin: The admin making the request.
+    db: Database session.
+
+  Returns:
+    The user.
+  """
   return _admin_view(db, _get_user(db, username))
 
 
@@ -290,13 +388,23 @@ def update_user(
   _admin: Annotated[UserModel, Depends(require_admin)],
   db: Annotated[Session, Depends(get_db)],
 ) -> AdminUserView:
-  """Change a user's profile, admin rights and active state; deactivating ends their web logins."""
+  """Change a user's profile, admin rights and active state; deactivating ends their web logins.
+
+  Args:
+    username: The username.
+    req: The new details.
+    _admin: The admin making the request.
+    db: Database session.
+
+  Returns:
+    The user.
+  """
   target = _get_user(db, username)
   if not req.is_admin or not req.is_active:
     _require_other_admin(db, target, 'demote or deactivate')
   target.first_name = req.first_name or None
   target.last_name = req.last_name or None
-  target.email = str(req.email) if req.email else None
+  target.email = str(req.email) if req.email is not None else None
   target.is_admin = req.is_admin
   if target.is_active and not req.is_active:
     revoke_sessions(db, target.id)
@@ -314,7 +422,17 @@ def reset_password(
   _admin: Annotated[UserModel, Depends(require_admin)],
   db: Annotated[Session, Depends(get_db)],
 ) -> Response:
-  """Set a new password chosen by the admin; the user's logins end and their API keys are deleted."""
+  """Set a new password chosen by the admin; the user's logins end and their API keys are deleted.
+
+  Args:
+    username: The username.
+    req: The new password.
+    _admin: The admin making the request.
+    db: Database session.
+
+  Returns:
+    An empty response.
+  """
   target = _get_user(db, username)
   target.password_hash = hash_password(req.new_password)
   revoke_sessions(db, target.id)
@@ -329,7 +447,16 @@ def delete_user(
   admin: Annotated[UserModel, Depends(require_admin)],
   db: Annotated[Session, Depends(get_db)],
 ) -> Response:
-  """Deletes the user together with their whole collection."""
+  """Deletes the user together with their whole collection.
+
+  Args:
+    username: The username.
+    admin: The admin making the request.
+    db: Database session.
+
+  Returns:
+    An empty response.
+  """
   target = _get_user(db, username)
   if target.id == admin.id:
     raise HTTPException(status_code=400, detail='Delete your own account from your profile')

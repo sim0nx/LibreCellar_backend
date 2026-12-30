@@ -55,19 +55,30 @@ router = APIRouter(prefix='/api/auth', tags=['auth'])
 def _unauthorized(request: Request, detail: str = 'Incorrect username or password') -> HTTPException:
   # Browsers show their own login dialog on a Basic challenge; the web app (which marks its
   # requests with X-Requested-With) handles 401 itself and must not trigger that dialog
-  headers = {} if request.headers.get('x-requested-with') else {'WWW-Authenticate': 'Basic'}
+  headers = {'WWW-Authenticate': 'Basic'}
+  if request.headers.get('x-requested-with', ''):
+    headers = {}
   return HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail, headers=headers)
 
 
 def check_credentials(db: Session, username: str, password: str) -> UserModel | None:
-  """Return the active user for these credentials, upgrading old password hashes on the way."""
+  """Return the active user for these credentials, upgrading old password hashes on the way.
+
+  Args:
+    db: Database session.
+    username: The username.
+    password: The plain-text password.
+
+  Returns:
+    The user, or None if the credentials are wrong or the account is disabled.
+  """
   user = db.scalar(select(UserModel).where(UserModel.username == username))
   # Accounts without a password (OIDC only) take as long to refuse as unknown ones
   password_hash = user.password_hash if user else None
-  if user is not None and password_hash and credential_cache.check(password_hash, password):
+  if user is not None and password_hash is not None and credential_cache.check(password_hash, password):
     return user if user.is_active else None
   ok = verify_password(password, password_hash or DUMMY_HASH)
-  if user is None or not password_hash or not ok or not user.is_active:
+  if user is None or password_hash is None or not ok or not user.is_active:
     return None
   if needs_rehash(password_hash):
     password_hash = user.password_hash = hash_password(password)
@@ -100,7 +111,16 @@ def _bearer_user(db: Session, token: str) -> UserModel | None:
 
 
 def _api_key_user(request: Request, db: Session, token: str) -> UserModel:
-  """The user of an API key, if the key is valid and allows this request."""
+  """The user of an API key, if the key is valid and allows this request.
+
+  Args:
+    request: The current request.
+    db: Database session.
+    token: The key.
+
+  Returns:
+    The user.
+  """
   parsed = parse_api_key(token)
   key = db.scalar(select(ApiKeyModel).where(ApiKeyModel.key_id == parsed[0])) if parsed else None
   now = datetime.now(UTC)
@@ -190,15 +210,28 @@ def require_admin(user: Annotated[UserModel, Depends(authenticate)]) -> UserMode
 
 
 def revoke_sessions(db: Session, user_id: int, keep_token: str | None = None) -> None:
-  """Log the user out everywhere (except the session making this request)."""
+  """Log the user out everywhere (except the session making this request).
+
+  Args:
+    db: Database session.
+    user_id: Id of the user.
+    keep_token: Token of the session to keep, if any.
+  """
   stmt = delete(UserSessionModel).where(UserSessionModel.user_id == user_id)
-  if keep_token:
+  if keep_token is not None:
     stmt = stmt.where(UserSessionModel.token_hash != token_digest(keep_token))
   db.execute(stmt)
 
 
 def current_token(request: Request) -> str | None:
-  """The bearer token of this request, if it uses one."""
+  """The bearer token of this request, if it uses one.
+
+  Args:
+    request: The current request.
+
+  Returns:
+    The token, or None.
+  """
   scheme, _, value = request.headers.get('authorization', '').partition(' ')
   return value.strip() if scheme.lower() == 'bearer' and value else None
 
@@ -221,14 +254,25 @@ def confirm_identity(request: Request, db: Session, user: UserModel, password: s
       raise HTTPException(status_code=400, detail=wrong)
     return
   token = current_token(request)
-  session = db.scalar(select(UserSessionModel).where(UserSessionModel.token_hash == token_digest(token))) if token else None
+  session = None
+  if token is not None:
+    session = db.scalar(select(UserSessionModel).where(UserSessionModel.token_hash == token_digest(token)))
   if session is None or datetime.now(UTC) - as_utc(session.created_at) > FRESH_LOGIN:
     raise HTTPException(status_code=403, detail='Please log out and in again first, to confirm it is you')
 
 
 @router.post('/login')
 def login(req: LoginRequest, request: Request, db: Annotated[Session, Depends(get_db)]) -> LoginResponse:
-  """Log in to the web app and start a session."""
+  """Log in to the web app and start a session.
+
+  Args:
+    req: Username and password.
+    request: The current request.
+    db: Database session.
+
+  Returns:
+    The new session.
+  """
   user = check_credentials(db, req.username, req.password)
   if user is None:
     raise _unauthorized(request)
@@ -265,9 +309,17 @@ def start_session(db: Session, user: UserModel) -> LoginResponse:
 
 @router.post('/logout', status_code=204)
 def logout(request: Request, db: Annotated[Session, Depends(get_db)]) -> Response:
-  """End the web app session making this request."""
+  """End the web app session making this request.
+
+  Args:
+    request: The current request.
+    db: Database session.
+
+  Returns:
+    An empty response.
+  """
   token = current_token(request)
-  if token:
+  if token is not None:
     db.execute(delete(UserSessionModel).where(UserSessionModel.token_hash == token_digest(token)))
     db.commit()
   return Response(status_code=status.HTTP_204_NO_CONTENT)

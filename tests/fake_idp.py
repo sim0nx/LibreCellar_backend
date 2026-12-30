@@ -80,4 +80,5 @@ class FakeProvider:
         return self._token(request)
       case '/userinfo' if self.userinfo is not None:
         return httpx2.Response(200, json=self.userinfo)
-    return httpx2.Response(404)
+      case _:
+        return httpx2.Response(404)

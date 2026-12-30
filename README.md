@@ -301,7 +301,7 @@ uv run pytest                                   # backend
 cd frontend && npm run type-check && npm run test:unit   # web app
 ```
 
-Before every commit, prek runs ruff, mypy and a check that the version in `pyproject.toml`,
+Before every commit, prek runs ruff, pydoclint, ty and a check that the version in `pyproject.toml`,
 `backend/__init__.py` and `uv.lock` is the same (`.pre-commit-config.yaml`). Install the Git hook once with
 `uv run prek install`; run all checks by hand with `uv run prek run --all-files`.
 

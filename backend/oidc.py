@@ -9,12 +9,12 @@ import enum
 import hashlib
 import hmac
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 import httpx2
 from authlib.integrations.base_client.errors import InvalidIDTokenError, InvalidUserInfoError, MismatchingStateError, OAuthError
-from authlib.integrations.starlette_client import OAuth
+from authlib.integrations.starlette_client import OAuth, StarletteOAuth2App
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse
 from starlette.middleware.sessions import SessionMiddleware
@@ -28,7 +28,15 @@ COOKIE_PREFIX = '__Host-librecellar' if SECURE else 'librecellar'
 
 
 class ErrorCode(enum.StrEnum):
-  """What went wrong with a login, for the web app's message; it says nothing about the setup."""
+  """What went wrong with a login, for the web app's message; it says nothing about the setup.
+
+  Attributes:
+    UNAVAILABLE: The provider cannot be reached.
+    PROVIDER: The provider gave an unexpected answer.
+    INVALID: The ID token is not valid.
+    DENIED: Cancelled or refused at the provider.
+    STATE: Not the login this browser started, or too late.
+  """
 
   UNAVAILABLE = 'provider_unavailable'
   PROVIDER = 'provider_error'
@@ -52,7 +60,16 @@ class OidcError(Exception):
 
 @dataclass(frozen=True)
 class OidcClaims:
-  """Who logged in at the provider. `email` is only set when the provider has verified it."""
+  """Who logged in at the provider. `email` is only set when the provider has verified it.
+
+  Attributes:
+    issuer: The provider.
+    subject: The person's id at the provider.
+    email: E-mail address, if verified.
+    username: Username at the provider.
+    first_name: First name.
+    last_name: Last name.
+  """
 
   issuer: str
   subject: str
@@ -81,16 +98,23 @@ _FAILURES = (OAuthError, httpx2.HTTPError, ValueError, KeyError, TypeError, Runt
 
 def _text(claims: dict[str, Any], name: str, max_length: int) -> str | None:
   value = claims.get(name)
+  if not isinstance(value, str):
+    return None
   # PostgreSQL rejects NUL in text
-  return value.replace('\x00', '').strip()[:max_length] or None if isinstance(value, str) else None
+  text = str(value).replace('\x00', '').strip()[:max_length]
+  return text or None
 
 
 class OidcClient:
-  """The configured provider."""
+  """The configured provider.
+
+  Args:
+    settings: Settings of the provider.
+  """
 
   def __init__(self, settings: OidcSettings) -> None:
     self.settings = settings
-    self.app = OAuth().register(
+    app = OAuth().register(
       'librecellar',
       client_id=settings.client_id,
       client_secret=settings.client_secret,
@@ -99,9 +123,17 @@ class OidcClient:
       issuer=settings.issuer,
       client_kwargs={'scope': ' '.join(settings.scopes), 'code_challenge_method': 'S256', 'timeout': 10},
     )
+    self.app = cast('StarletteOAuth2App', app)
 
   async def redirect_to_provider(self, request: Request) -> RedirectResponse:
-    """Start a login; the session cookie keeps state, nonce and PKCE verifier."""
+    """Start a login; the session cookie keeps state, nonce and PKCE verifier.
+
+    Args:
+      request: The current request.
+
+    Returns:
+      The redirect.
+    """
     try:
       return await self.app.authorize_redirect(request, self.settings.redirect_uri)
     except _FAILURES as err:
@@ -119,7 +151,8 @@ class OidcClient:
     Raises:
       OidcError: If anything about the answer is not right.
     """
-    if error := request.query_params.get('error'):
+    error = request.query_params.get('error', '')
+    if error:
       raise OidcError(ErrorCode.DENIED, f'refused by the provider: {error[:200]!r}')
     try:
       token = await self.app.authorize_access_token(request, leeway=60)
@@ -149,7 +182,11 @@ oidc_client = OidcClient(OIDC) if OIDC else None
 
 
 def add_login_cookie(app: FastAPI) -> None:
-  """Give `app` the signed cookie Authlib keeps an unfinished login in; only if OIDC is set up."""
+  """Give `app` the signed cookie Authlib keeps an unfinished login in; only if OIDC is set up.
+
+  Args:
+    app: The application.
+  """
   if OIDC is None:
     return
   app.add_middleware(

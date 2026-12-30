@@ -3,15 +3,16 @@
 """LibreCellar server: the FastAPI application with the collection API and the web app."""
 
 import os
+import re
 import secrets
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from collections.abc import Set as AbstractSet
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any, override
 
 from fastapi import (
   Depends,
@@ -79,8 +80,11 @@ from backend.users import admin_router, profile_router
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
   """Apply pending database migrations on startup (unless LIBRECELLAR_AUTO_MIGRATE=0).
+
+  Args:
+    _app: The application.
 
   Yields:
     Nothing; the application runs while suspended here.
@@ -93,7 +97,36 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 # ==============================================================================
 # 4. FastAPI Setup & Authentication
 # ==============================================================================
-app = FastAPI(
+class LibreCellarApp(FastAPI):
+  """The application; its API description leaves out what only concerns developers of the server."""
+
+  @override
+  def openapi(self) -> dict[str, Any]:
+    """The OpenAPI description, without the `Args`, `Returns`, ... sections of the docstrings.
+
+    Returns:
+      The description.
+    """
+    schema = super().openapi()
+    _drop_docstring_sections(schema)
+    return schema
+
+
+def _drop_docstring_sections(node: object) -> None:
+  if isinstance(node, list):
+    for item in node:
+      _drop_docstring_sections(item)
+  if isinstance(node, dict):
+    for key, value in node.items():
+      if key == 'description' and isinstance(value, str):
+        node[key] = DOCSTRING_SECTIONS.sub('', value)
+      else:
+        _drop_docstring_sections(value)
+
+
+DOCSTRING_SECTIONS = re.compile(r'\n+(Args|Returns|Raises|Yields|Attributes):\n.*', re.DOTALL)
+
+app = LibreCellarApp(
   title='LibreCellar API',
   version=__version__,
   description='Backend API for the LibreCellar Android and web apps',
@@ -136,7 +169,11 @@ type OwnedModel = WineModel | CellarLocationModel | SupplierModel
 
 
 def generate_uuidv7() -> str:
-  """Generates an RFC 9562-compliant time-ordered UUIDv7."""
+  """Generates an RFC 9562-compliant time-ordered UUIDv7.
+
+  Returns:
+    The UUID as text.
+  """
   timestamp_ms = int(time.time() * 1000)
   rand_a = secrets.randbits(12)
   rand_b = secrets.randbits(62)
@@ -146,7 +183,13 @@ def generate_uuidv7() -> str:
 
 
 def _check_location(db: Session, owner_id: int, location_id: str | None) -> None:
-  """A wine may only be placed in a cellar location of the same collection."""
+  """A wine may only be placed in a cellar location of the same collection.
+
+  Args:
+    db: Database session.
+    owner_id: User id of the wine's collection.
+    location_id: Id of the cellar rack, if any.
+  """
   if location_id is None:
     return
   loc = db.get(CellarLocationModel, location_id)
@@ -159,8 +202,17 @@ def _target_owner(db: Session, user: UserModel, owner: str | None, location_id: 
 
   An explicit `owner` wins; otherwise a wine placed in a rack goes to the rack's collection,
   and everything else goes to the user's default collection (their own unless changed).
+
+  Args:
+    db: Database session.
+    user: The authenticated user.
+    owner: Username given in the request, if any.
+    location_id: Rack a new wine is placed in, if any.
+
+  Returns:
+    The owner of that collection.
   """
-  if owner:
+  if owner not in {None, ''}:
     return resolve_owner(db, user, owner, write=True)
   if location_id is not None:
     loc = db.get(CellarLocationModel, location_id)
@@ -175,7 +227,16 @@ def _target_owner(db: Session, user: UserModel, owner: str | None, location_id: 
 
 
 def _out[S: BaseModel](schema: type[S], row: OwnedModel, amap: dict[int, Access]) -> S:
-  """Serialize a row together with its collection owner and the caller's access level."""
+  """Serialize a row together with its collection owner and the caller's access level.
+
+  Args:
+    schema: Schema of the result.
+    row: The entry.
+    amap: Collections the user can see, see `access_map`.
+
+  Returns:
+    The entry as sent to the client.
+  """
   access = amap[row.owner_id]
   data = {c.key: getattr(row, c.key) for c in row.__table__.columns}
   return schema.model_validate({**data, 'owner': access.owner, 'access': access.permission})
@@ -191,9 +252,24 @@ def _list[M: (WineModel, CellarLocationModel, SupplierModel), S: BaseModel](
   page: int,
   limit: int,
 ) -> list[S]:
-  """One page of the merged view over all collections visible to `user` (or just `owner`'s)."""
+  """One page of the merged view over all collections visible to `user` (or just `owner`'s).
+
+  Args:
+    db: Database session.
+    user: The authenticated user.
+    model: The table.
+    schema: Schema of the result.
+    owner: Username of the only collection wanted, or none for all.
+    page: Page number, from 1.
+    limit: Entries per page.
+
+  Returns:
+    The entries of the page.
+  """
   amap = access_map(db, user)
-  owner_ids = [resolve_owner(db, user, owner, write=False).id] if owner else list(amap)
+  owner_ids = list(amap)
+  if owner not in {None, ''}:
+    owner_ids = [resolve_owner(db, user, owner, write=False).id]
   rows = db.scalars(select(model).where(model.owner_id.in_(owner_ids)).order_by(model.id).offset((page - 1) * limit).limit(limit)).all()
   return [_out(schema, r, amap) for r in rows]
 
@@ -205,7 +281,18 @@ def _upsert[M: (WineModel, CellarLocationModel, SupplierModel)](
   payload: Wine | CellarLocation | Supplier,
   owner: UserModel,
 ) -> M:
-  """POST semantics shared by wines, locations and merchants: create, or update if the id exists."""
+  """POST semantics shared by wines, locations and merchants: create, or update if the id exists.
+
+  Args:
+    db: Database session.
+    user: The authenticated user.
+    model: The table.
+    payload: The entry as sent by the client.
+    owner: Owner of the collection a new entry goes to.
+
+  Returns:
+    The new or changed row, not committed yet.
+  """
   existing = db.get(model, payload.id)
   if existing:
     # Updates stay in the object's collection
@@ -265,7 +352,13 @@ def _photos(wine: WineModel | None) -> set[str]:
 
 
 def _adopt_image(db: Session, user: UserModel, wine: WineModel) -> None:
-  """Move pictures into the wine's collection so everyone who sees the wine sees them."""
+  """Move pictures into the wine's collection so everyone who sees the wine sees them.
+
+  Args:
+    db: Database session.
+    user: The authenticated user.
+    wine: The wine, already in its collection.
+  """
   for filename in _photos(wine):
     image = db.get(ImageModel, filename)
     if image is None or image.owner_id == wine.owner_id:
@@ -281,15 +374,20 @@ def _adopt_image(db: Session, user: UserModel, wine: WineModel) -> None:
 
 
 def _drop_image_if_unused(db: Session, filename: str | None) -> None:
-  """Delete an uploaded picture once no wine refers to it any more."""
-  if not filename:
+  """Delete an uploaded picture once no wine refers to it any more.
+
+  Args:
+    db: Database session.
+    filename: File name of the picture, if any.
+  """
+  if filename is None:
     return
   image = db.get(ImageModel, filename)
   if image is None:
     return
   db.flush()
   in_use = select(WineModel.id).where((WineModel.photo_url == filename) | (WineModel.photo_back_url == filename))
-  if db.scalar(in_use.limit(1)):
+  if db.scalar(in_use.limit(1)) is not None:
     return
   (IMAGE_DIR / str(image.owner_id) / image.filename).unlink(missing_ok=True)
   db.delete(image)
@@ -329,6 +427,9 @@ def health() -> dict[str, str | int]:
 
   The Android app compares `api_version` with the level it was built for and stays read-only
   on any mismatch.
+
+  Returns:
+    Status and versions.
   """
   return {'status': 'ok', 'app': 'LibreCellar Server', 'version': __version__, 'api_version': API_VERSION}
 
@@ -336,7 +437,15 @@ def health() -> dict[str, str | int]:
 # --- Collections ---
 @app.get('/api/collections')
 def get_collections(user: Annotated[UserModel, Depends(authenticate_data)], db: Annotated[Session, Depends(get_db)]) -> list[Collection]:
-  """The own collection and all collections shared with the user, with the access level."""
+  """The own collection and all collections shared with the user, with the access level.
+
+  Args:
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    The collections, the own one first.
+  """
   rows = db.execute(
     select(UserModel.username, CollectionShareModel.permission)
     .join(CollectionShareModel, CollectionShareModel.owner_id == UserModel.id)
@@ -354,7 +463,17 @@ def search_users(
   db: Annotated[Session, Depends(get_db)],
   limit: Annotated[int, Query(ge=1, le=50)] = 10,
 ) -> list[str]:
-  """Returns only usernames, for autocompletion when sharing a collection."""
+  """Returns only usernames, for autocompletion when sharing a collection.
+
+  Args:
+    q: Beginning of the username.
+    user: The authenticated user.
+    db: Database session.
+    limit: Most usernames to return.
+
+  Returns:
+    Matching usernames.
+  """
   escaped = q.lower().replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
   return list(
     db.scalars(
@@ -377,7 +496,15 @@ def _share_out(share: CollectionShareModel, username: str) -> Share:
 
 @app.get('/api/shares')
 def get_shares(user: Annotated[UserModel, Depends(authenticate)], db: Annotated[Session, Depends(get_db)]) -> list[Share]:
-  """Users the authenticated user has granted access to their collection."""
+  """Users the authenticated user has granted access to their collection.
+
+  Args:
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    The shares, by username.
+  """
   rows = db.execute(
     select(CollectionShareModel, UserModel.username)
     .join(UserModel, CollectionShareModel.grantee_id == UserModel.id)
@@ -394,7 +521,17 @@ def put_share(
   user: Annotated[UserModel, Depends(authenticate)],
   db: Annotated[Session, Depends(get_db)],
 ) -> Share:
-  """Invite `username` to the collection, or change their permission."""
+  """Invite `username` to the collection, or change their permission.
+
+  Args:
+    username: The user to invite.
+    req: The permission to grant.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    The share.
+  """
   grantee = db.scalar(select(UserModel).where(UserModel.username == username, UserModel.is_active.is_(True)))
   if grantee is None:
     raise HTTPException(status_code=404, detail='User not found')
@@ -443,7 +580,16 @@ def delete_share(
   user: Annotated[UserModel, Depends(authenticate)],
   db: Annotated[Session, Depends(get_db)],
 ) -> Response:
-  """Revoke the access `username` has to the authenticated user's collection."""
+  """Revoke the access `username` has to the authenticated user's collection.
+
+  Args:
+    username: The user who loses access.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    An empty response.
+  """
   grantee = db.scalar(select(UserModel).where(UserModel.username == username))
   if grantee is None:
     raise HTTPException(status_code=404, detail='Share not found')
@@ -456,7 +602,16 @@ def leave_collection(
   user: Annotated[UserModel, Depends(authenticate)],
   db: Annotated[Session, Depends(get_db)],
 ) -> Response:
-  """Give up access to a collection someone else shared with the authenticated user."""
+  """Give up access to a collection someone else shared with the authenticated user.
+
+  Args:
+    owner: Username of the collection's owner.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    An empty response.
+  """
   owner_user = db.scalar(select(UserModel).where(UserModel.username == owner))
   if owner_user is None:
     raise HTTPException(status_code=404, detail='Share not found')
@@ -472,13 +627,33 @@ def get_wines(
   limit: Annotated[int, Query(ge=1, le=100, description='Items per page (default 20)')] = 20,
   owner: OwnerQuery = None,
 ) -> list[WineOut]:
-  """One page of wines from all visible collections (or only `owner`'s)."""
+  """One page of wines from all visible collections (or only `owner`'s).
+
+  Args:
+    user: The authenticated user.
+    db: Database session.
+    page: Page number, from 1.
+    limit: Entries per page.
+    owner: Username of a collection's owner; none for the default described above.
+
+  Returns:
+    The wines of the page.
+  """
   return _list(db, user, WineModel, WineOut, owner=owner, page=page, limit=limit)
 
 
 @app.get('/api/wines/{id}')
 def get_wine(id: str, user: Annotated[UserModel, Depends(authenticate_data)], db: Annotated[Session, Depends(get_db)]) -> WineOut:
-  """A single wine."""
+  """A single wine.
+
+  Args:
+    id: Id of the wine.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    The wine.
+  """
   wine = _get_owned(db, WineModel, id, user, write=False, not_found='Wine not found')
   return _out(WineOut, wine, access_map(db, user))
 
@@ -490,9 +665,21 @@ def get_wine_by_barcode(
   db: Annotated[Session, Depends(get_db)],
   owner: OwnerQuery = None,
 ) -> WineOut:
-  """A wine with this barcode, preferring the user's own bottle."""
+  """A wine with this barcode, preferring the user's own bottle.
+
+  Args:
+    barcode: The barcode.
+    user: The authenticated user.
+    db: Database session.
+    owner: Username of a collection's owner; none for the default described above.
+
+  Returns:
+    The wine.
+  """
   amap = access_map(db, user)
-  owner_ids = [resolve_owner(db, user, owner, write=False).id] if owner else list(amap)
+  owner_ids = list(amap)
+  if owner not in {None, ''}:
+    owner_ids = [resolve_owner(db, user, owner, write=False).id]
   wine = db.scalar(
     select(WineModel)
     .where(WineModel.barcode == barcode, WineModel.owner_id.in_(owner_ids))
@@ -512,7 +699,17 @@ def create_wine(
   db: Annotated[Session, Depends(get_db)],
   owner: OwnerQuery = None,
 ) -> WineOut:
-  """Create a wine, or update it if its id already exists."""
+  """Create a wine, or update it if its id already exists.
+
+  Args:
+    wine: The wine.
+    user: The authenticated user.
+    db: Database session.
+    owner: Username of a collection's owner; none for the default described above.
+
+  Returns:
+    The wine.
+  """
   target = _target_owner(db, user, owner, wine.location_id)
   old_photos = _photos(db.get(WineModel, wine.id))
   row = _upsert(db, user, WineModel, wine, target)
@@ -527,7 +724,17 @@ def update_wine(
   user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
 ) -> WineOut:
-  """Replace a wine's details; it stays in its collection."""
+  """Replace a wine's details; it stays in its collection.
+
+  Args:
+    id: Id of the wine.
+    wine: Its new details.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    The wine.
+  """
   existing = _get_owned(db, WineModel, id, user, write=True, not_found='Wine not found')
   _check_location(db, existing.owner_id, wine.location_id)
   old_photos = _photos(existing)
@@ -538,7 +745,16 @@ def update_wine(
 
 @app.delete('/api/wines/{id}', status_code=204)
 def delete_wine(id: str, user: Annotated[UserModel, Depends(authenticate_data)], db: Annotated[Session, Depends(get_db)]) -> Response:
-  """Delete a wine and its pictures, unless another wine uses them."""
+  """Delete a wine and its pictures, unless another wine uses them.
+
+  Args:
+    id: Id of the wine.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    An empty response.
+  """
   existing = _get_owned(db, WineModel, id, user, write=True, not_found='Wine not found')
   photos = _photos(existing)
   db.delete(existing)
@@ -554,7 +770,16 @@ def decrement_inventory(
   user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
 ) -> DecrementInventoryResponse:
-  """Take one bottle; the last one also frees its rack slot."""
+  """Take one bottle; the last one also frees its rack slot.
+
+  Args:
+    wine_id: Id of the wine.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    The stock before and after.
+  """
   wine = _get_owned(db, WineModel, wine_id, user, write=True, not_found='Wine not found')
   prev_qty = wine.quantity
   wine.quantity = max(0, prev_qty - 1)
@@ -576,7 +801,16 @@ def increment_inventory(
   user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
 ) -> InventoryChangeResponse:
-  """Add one bottle."""
+  """Add one bottle.
+
+  Args:
+    wine_id: Id of the wine.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    The stock before and after.
+  """
   wine = _get_owned(db, WineModel, wine_id, user, write=True, not_found='Wine not found')
   prev_qty = wine.quantity
   wine.quantity = prev_qty + 1
@@ -598,13 +832,33 @@ def get_locations(
   limit: Annotated[int, Query(ge=1, le=100, description='Items per page (default 20)')] = 20,
   owner: OwnerQuery = None,
 ) -> list[CellarLocationOut]:
-  """One page of cellar racks from all visible collections (or only `owner`'s)."""
+  """One page of cellar racks from all visible collections (or only `owner`'s).
+
+  Args:
+    user: The authenticated user.
+    db: Database session.
+    page: Page number, from 1.
+    limit: Entries per page.
+    owner: Username of a collection's owner; none for the default described above.
+
+  Returns:
+    The racks of the page.
+  """
   return _list(db, user, CellarLocationModel, CellarLocationOut, owner=owner, page=page, limit=limit)
 
 
 @app.get('/api/cellar/locations/{id}')
 def get_location_by_id(id: str, user: Annotated[UserModel, Depends(authenticate_data)], db: Annotated[Session, Depends(get_db)]) -> CellarLocationOut:
-  """A single cellar rack."""
+  """A single cellar rack.
+
+  Args:
+    id: Id of the rack.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    The rack.
+  """
   loc = _get_owned(
     db,
     CellarLocationModel,
@@ -623,7 +877,17 @@ def create_location(
   db: Annotated[Session, Depends(get_db)],
   owner: OwnerQuery = None,
 ) -> CellarLocationOut:
-  """Create a cellar rack, or update it if its id already exists."""
+  """Create a cellar rack, or update it if its id already exists.
+
+  Args:
+    loc: The cellar rack.
+    user: The authenticated user.
+    db: Database session.
+    owner: Username of a collection's owner; none for the default described above.
+
+  Returns:
+    The rack.
+  """
   row = _upsert(db, user, CellarLocationModel, loc, _target_owner(db, user, owner))
   return _save(db, user, row, CellarLocationOut)
 
@@ -635,7 +899,17 @@ def update_location(
   user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
 ) -> CellarLocationOut:
-  """Replace a cellar rack's details; bottles in slots that no longer exist lose their slot."""
+  """Replace a cellar rack's details; bottles in slots that no longer exist lose their slot.
+
+  Args:
+    id: Id of the rack.
+    loc: Its new details.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    The rack.
+  """
   existing = _get_owned(
     db,
     CellarLocationModel,
@@ -655,7 +929,16 @@ def update_location(
 
 @app.delete('/api/cellar/locations/{id}', status_code=204)
 def delete_location(id: str, user: Annotated[UserModel, Depends(authenticate_data)], db: Annotated[Session, Depends(get_db)]) -> Response:
-  """Delete a cellar rack; its bottles stay, without a rack."""
+  """Delete a cellar rack; its bottles stay, without a rack.
+
+  Args:
+    id: Id of the rack.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    An empty response.
+  """
   existing = _get_owned(
     db,
     CellarLocationModel,
@@ -685,6 +968,15 @@ def assign_slot(
   To place it, the body's `location_id` must be the rack `id` in the URL. With
   `location_id: null` the wine leaves its rack; the URL may then name any rack (clients send
   the old rack or `unassigned`).
+
+  Args:
+    id: Id of the rack.
+    req: The wine and its new place.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    The wine.
   """
   if req.location_id is not None and req.location_id != id:
     raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail='location_id does not match the rack in the URL')
@@ -712,13 +1004,33 @@ def get_suppliers(
   limit: Annotated[int, Query(ge=1, le=100, description='Items per page (default 20)')] = 20,
   owner: OwnerQuery = None,
 ) -> list[SupplierOut]:
-  """One page of merchants from all visible collections (or only `owner`'s)."""
+  """One page of merchants from all visible collections (or only `owner`'s).
+
+  Args:
+    user: The authenticated user.
+    db: Database session.
+    page: Page number, from 1.
+    limit: Entries per page.
+    owner: Username of a collection's owner; none for the default described above.
+
+  Returns:
+    The merchants of the page.
+  """
   return _list(db, user, SupplierModel, SupplierOut, owner=owner, page=page, limit=limit)
 
 
 @app.get('/api/suppliers/{id}')
 def get_supplier_by_id(id: str, user: Annotated[UserModel, Depends(authenticate_data)], db: Annotated[Session, Depends(get_db)]) -> SupplierOut:
-  """A single merchant."""
+  """A single merchant.
+
+  Args:
+    id: Id of the merchant.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    The merchant.
+  """
   sup = _get_owned(db, SupplierModel, id, user, write=False, not_found='Merchant not found')
   return _out(SupplierOut, sup, access_map(db, user))
 
@@ -730,7 +1042,17 @@ def create_supplier(
   db: Annotated[Session, Depends(get_db)],
   owner: OwnerQuery = None,
 ) -> SupplierOut:
-  """Create a merchant, or update it if its id already exists."""
+  """Create a merchant, or update it if its id already exists.
+
+  Args:
+    sup: The merchant.
+    user: The authenticated user.
+    db: Database session.
+    owner: Username of a collection's owner; none for the default described above.
+
+  Returns:
+    The merchant.
+  """
   if sup.date_added is None:
     # The server's local date, as before
     sup.date_added = datetime.now().astimezone().date().isoformat()
@@ -745,7 +1067,17 @@ def update_supplier(
   user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
 ) -> SupplierOut:
-  """Replace a merchant's details."""
+  """Replace a merchant's details.
+
+  Args:
+    id: Id of the merchant.
+    sup: Its new details.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    The merchant.
+  """
   existing = _get_owned(db, SupplierModel, id, user, write=True, not_found='Merchant not found')
   for key, val in sup.model_dump(exclude={'id'}).items():
     setattr(existing, key, val)
@@ -754,7 +1086,16 @@ def update_supplier(
 
 @app.delete('/api/suppliers/{id}', status_code=204)
 def delete_supplier(id: str, user: Annotated[UserModel, Depends(authenticate_data)], db: Annotated[Session, Depends(get_db)]) -> Response:
-  """Delete a merchant."""
+  """Delete a merchant.
+
+  Args:
+    id: Id of the merchant.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    An empty response.
+  """
   existing = _get_owned(db, SupplierModel, id, user, write=True, not_found='Merchant not found')
   db.delete(existing)
   db.commit()
@@ -777,6 +1118,15 @@ async def upload_image(
   The picture goes to the owner's subfolder of LIBRECELLAR_IMAGE_DIR, renamed to
   UUIDv7.<extension>. Only the filename is stored with the wine (`photo_url`).
   Pictures larger than 20 MB are rejected.
+
+  Args:
+    file: The picture.
+    user: The authenticated user.
+    db: Database session.
+    owner: Username of a collection's owner; none for the default described above.
+
+  Returns:
+    File name and address of the picture.
   """
   owner_user = _target_owner(db, user, owner)
   ext = Path(file.filename or '').suffix.lower() or '.jpg'
@@ -803,7 +1153,16 @@ def get_image(
   user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
 ) -> FileResponse:
-  """A bottle picture from a visible collection."""
+  """A bottle picture from a visible collection.
+
+  Args:
+    filename: File name of the picture.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    The picture.
+  """
   image = _get_image(db, filename, user, write=False)
   path = IMAGE_DIR / str(image.owner_id) / image.filename
   if not path.is_file():
@@ -817,7 +1176,16 @@ def delete_image(
   user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
 ) -> Response:
-  """Delete a bottle picture."""
+  """Delete a bottle picture.
+
+  Args:
+    filename: File name of the picture.
+    user: The authenticated user.
+    db: Database session.
+
+  Returns:
+    An empty response.
+  """
   image = _get_image(db, filename, user, write=True)
   (IMAGE_DIR / str(image.owner_id) / image.filename).unlink(missing_ok=True)
   db.delete(image)
@@ -843,7 +1211,14 @@ CACHE_REVALIDATE = {'Cache-Control': 'no-cache'}
 
 @app.get('/{path:path}', include_in_schema=False)
 def web_app(path: str) -> FileResponse:
-  """Serves the built web app; unknown paths get index.html so client-side routes work."""
+  """Serves the built web app; unknown paths get index.html so client-side routes work.
+
+  Args:
+    path: Path in the address bar.
+
+  Returns:
+    The file.
+  """
   if path.startswith('api/') or not FRONTEND_DIST.is_dir():
     raise HTTPException(status_code=404, detail='Not found')
   candidate = (FRONTEND_DIST / path).resolve()

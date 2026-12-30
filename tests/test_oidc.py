@@ -40,7 +40,8 @@ def web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.Fixture
   config = tmp_path / 'config.yaml'
   config.write_text(CONFIG)
   monkeypatch.setenv('LIBRECELLAR_CONFIG', str(config))
-  client: TestClient = request.getfixturevalue('client')
+  client = request.getfixturevalue('client')
+  assert isinstance(client, TestClient)
   client.base_url = httpx2.URL(URL)
   client.follow_redirects = False
   from backend.oidc import oidc_client

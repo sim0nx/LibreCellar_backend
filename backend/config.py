@@ -17,7 +17,14 @@ CONFIG_FILE = Path(os.getenv('LIBRECELLAR_CONFIG', PROJECT_DIR / 'config.yaml'))
 
 
 def _load_config(path: Path) -> dict[str, Any]:
-  """The settings in `path`, or none when the file does not exist."""
+  """The settings in `path`, or none when the file does not exist.
+
+  Args:
+    path: The settings file.
+
+  Returns:
+    The settings.
+  """
   if not path.is_file():
     return {}
   with path.open(encoding='utf-8') as f:
@@ -36,16 +43,26 @@ if not isinstance(_cors, dict):
 
 # Browser origins allowed to call the API from another site (CORS); none by default, so only
 # the web app served by this server can. The Android app does not need CORS.
-CORS_ALLOW_ORIGINS: list[str] = _cors.get('allow_origins') or []
-if not isinstance(CORS_ALLOW_ORIGINS, list) or not all(isinstance(o, str) for o in CORS_ALLOW_ORIGINS):
+_origins = _cors.get('allow_origins') or []
+if not isinstance(_origins, list) or not all(isinstance(o, str) for o in _origins):
   msg = f"{CONFIG_FILE}: 'cors.allow_origins' must be a list of origins"
   raise ValueError(msg)
+CORS_ALLOW_ORIGINS = [str(origin) for origin in _origins]
 CORS_ALLOW_CREDENTIALS = bool(_cors.get('allow_credentials', False))
 
 
 @dataclass(frozen=True)
 class OidcSettings:
-  """Login through an OpenID Connect provider (section `oidc` of config.yaml)."""
+  """Login through an OpenID Connect provider (section `oidc` of config.yaml).
+
+  Attributes:
+    issuer: The provider, exactly as it names itself.
+    client_id: Id of this server at the provider.
+    client_secret: Secret of this server at the provider.
+    redirect_uri: Callback address, registered at the provider.
+    scopes: What to ask the provider for.
+    display_name: Name on the login button.
+  """
 
   issuer: str
   client_id: str
@@ -56,16 +73,31 @@ class OidcSettings:
 
 
 def _https_url(name: str, value: object) -> str:
-  """Check an address from the settings: https, or plain http on this machine for development."""
+  """Check an address from the settings: https, or plain http on this machine for development.
+
+  Args:
+    name: Name of the setting.
+    value: The configured value.
+
+  Returns:
+    The address.
+  """
   url = urlsplit(value) if isinstance(value, str) else None
-  if url is None or not url.hostname or not (url.scheme == 'https' or (url.scheme == 'http' and url.hostname in {'localhost', '127.0.0.1'})):
+  if url is None or url.hostname is None or not (url.scheme == 'https' or (url.scheme == 'http' and url.hostname in {'localhost', '127.0.0.1'})):
     msg = f"{CONFIG_FILE}: 'oidc.{name}' must be an https:// address"
     raise ValueError(msg)
   return str(value)
 
 
 def _oidc_settings(raw: object) -> OidcSettings | None:
-  """The `oidc` section, or None when it is missing or not enabled."""
+  """The `oidc` section, or None when it is missing or not enabled.
+
+  Args:
+    raw: The section as read from the file.
+
+  Returns:
+    The settings, or None.
+  """
   if raw is None:
     return None
   if not isinstance(raw, dict):
@@ -76,7 +108,9 @@ def _oidc_settings(raw: object) -> OidcSettings | None:
     raise ValueError(msg)
   if raw.get('enabled') is not True:
     return None
-  secret = os.getenv('LIBRECELLAR_OIDC_CLIENT_SECRET') or raw.get('client_secret')
+  secret = os.getenv('LIBRECELLAR_OIDC_CLIENT_SECRET', '')
+  if not secret:
+    secret = str(raw.get('client_secret') or '')
   if not raw.get('client_id') or not secret:
     msg = f"{CONFIG_FILE}: 'oidc' needs client_id and client_secret (or LIBRECELLAR_OIDC_CLIENT_SECRET)"
     raise ValueError(msg)
@@ -91,7 +125,7 @@ def _oidc_settings(raw: object) -> OidcSettings | None:
   return OidcSettings(
     issuer=_https_url('issuer', raw.get('issuer')),
     client_id=str(raw['client_id']),
-    client_secret=str(secret),
+    client_secret=secret,
     redirect_uri=redirect_uri,
     scopes=tuple(map(str, scopes)),
     display_name=str(raw.get('display_name') or 'Single sign-on'),
