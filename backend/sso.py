@@ -73,7 +73,7 @@ def login_methods() -> LoginMethods:
   """Ways to log in besides username and password (public).
 
   Returns:
-    The methods.
+    The OIDC provider's name for the login button, if one is set up.
   """
   return LoginMethods(oidc=OidcProviderInfo(name=OIDC.display_name) if OIDC else None)
 
@@ -115,7 +115,7 @@ async def oidc_callback(request: Request, client: Client, db: Annotated[Session,
     db: Database session.
 
   Returns:
-    A redirect to the login page.
+    A redirect to the web app's login page, with the ticket cookie or an error code.
   """
   try:
     claims = await client.finish(request)
@@ -141,12 +141,15 @@ def _ticket(
 
   Args:
     request: The current request.
-    _client: The configured OIDC provider.
+    _client: Not used; makes the request fail with 404 when OIDC is not set up.
     db: Database session.
-    value: The ticket cookie.
+    value: The ticket, from the cookie.
 
   Returns:
-    The ticket.
+    The unexpired login of that ticket.
+
+  Raises:
+    HTTPException: 410 without a valid ticket, or if the request does not come from the web app.
   """
   # Other sites cannot set this header; together with SameSite it rules out forged requests
   ticket = None
@@ -176,7 +179,7 @@ def _link_candidates(db: Session, ticket: OidcTicketModel) -> list[UserModel]:
     ticket: The login the provider confirmed.
 
   Returns:
-    The accounts.
+    The accounts: active, with a password, not connected with this provider yet.
   """
   if ticket.email is None:
     return []
@@ -210,11 +213,14 @@ def _outcome(db: Session, ticket: OidcTicketModel, user: UserModel, response: Re
   Args:
     db: Database session.
     ticket: The login the provider confirmed.
-    user: The user the login belongs to.
+    user: The user the login belongs to; may be disabled.
     response: The response, for its cookies.
 
   Returns:
-    The outcome for the web app.
+    "ok" with a new session, "pending" or "disabled".
+
+  Raises:
+    HTTPException: 410 if another request used the ticket first.
   """
   # Only one request can delete it, which makes the ticket single use, also with two requests at the same time
   used = delete(OidcTicketModel).where(OidcTicketModel.token_hash == ticket.token_hash).returning(OidcTicketModel.token_hash)
@@ -265,7 +271,7 @@ def oidc_finish(ticket: Ticket, response: Response, db: Annotated[Session, Depen
     db: Database session.
 
   Returns:
-    The outcome.
+    The outcome; after "link" the ticket stays valid for the next step.
   """
   user = _identity_user(db, ticket)
   if user is None:
@@ -280,13 +286,13 @@ def oidc_link(req: OidcLinkRequest, ticket: Ticket, response: Response, db: Anno
   """Connect the local account with the same e-mail address, confirmed with its password.
 
   Args:
-    req: The account's password.
+    req: The local account's password.
     ticket: The login the provider confirmed.
     response: The response, for its cookies.
     db: Database session.
 
   Returns:
-    The outcome.
+    The outcome; never "link".
   """
   # Counted before the check, so parallel requests get no extra attempts
   counted = db.scalar(
@@ -314,7 +320,7 @@ def oidc_link(req: OidcLinkRequest, ticket: Ticket, response: Response, db: Anno
 
 @router.post('/oidc/new-account')
 def oidc_new_account(ticket: Ticket, response: Response, db: Annotated[Session, Depends(get_db)]) -> OidcResult:
-  """Do not connect the local account with this address (it is not mine): ask for a new one.
+  """Create a new account instead of connecting a local one; it waits for an admin.
 
   Args:
     ticket: The login the provider confirmed.
@@ -322,7 +328,7 @@ def oidc_new_account(ticket: Ticket, response: Response, db: Annotated[Session, 
     db: Database session.
 
   Returns:
-    The outcome.
+    The outcome; "pending" for a new account.
   """
   user = _identity_user(db, ticket) or _create_blocked(db, ticket)
   return _outcome(db, ticket, user, response)

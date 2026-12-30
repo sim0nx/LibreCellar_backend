@@ -116,10 +116,13 @@ def _api_key_user(request: Request, db: Session, token: str) -> UserModel:
   Args:
     request: The current request.
     db: Database session.
-    token: The key.
+    token: The whole key.
 
   Returns:
-    The user.
+    The active user the key belongs to.
+
+  Raises:
+    HTTPException: 401 if the key is invalid or expired or its user is disabled, 403 if it is read-only and the request is not.
   """
   parsed = parse_api_key(token)
   key = db.scalar(select(ApiKeyModel).where(ApiKeyModel.key_id == parsed[0])) if parsed else None
@@ -159,7 +162,7 @@ def authenticate_data(request: Request, db: Annotated[Session, Depends(get_db)])
 def authenticate(request: Request, db: Annotated[Session, Depends(get_db)]) -> UserModel:
   """FastAPI dependency: the user making this request.
 
-  Accepts a web app session (`Authorization: Bearer <token>`) or HTTP Basic credentials
+  Accepts an app login (`Authorization: Bearer <token>`) or HTTP Basic credentials
   and records the user's activity. API keys are refused, see `authenticate_data`.
 
   Args:
@@ -210,12 +213,12 @@ def require_admin(user: Annotated[UserModel, Depends(authenticate)]) -> UserMode
 
 
 def revoke_sessions(db: Session, user_id: int, keep_token: str | None = None) -> None:
-  """Log the user out everywhere (except the session making this request).
+  """End the user's logins, all but the one with `keep_token`; the caller commits.
 
   Args:
     db: Database session.
     user_id: Id of the user.
-    keep_token: Token of the session to keep, if any.
+    keep_token: Token of the login to keep; None or an API key ends all of them.
   """
   stmt = delete(UserSessionModel).where(UserSessionModel.user_id == user_id)
   if keep_token is not None:
@@ -224,7 +227,7 @@ def revoke_sessions(db: Session, user_id: int, keep_token: str | None = None) ->
 
 
 def current_token(request: Request) -> str | None:
-  """The bearer token of this request, if it uses one.
+  """The bearer token of this request (session token or API key), if it uses one.
 
   Args:
     request: The current request.
@@ -243,7 +246,7 @@ def confirm_identity(request: Request, db: Session, user: UserModel, password: s
     request: The incoming request.
     db: Database session.
     user: The authenticated user.
-    password: The password the user entered.
+    password: The password the user entered, if any.
     wrong: Error message for a wrong password.
 
   Raises:
@@ -263,7 +266,7 @@ def confirm_identity(request: Request, db: Session, user: UserModel, password: s
 
 @router.post('/login')
 def login(req: LoginRequest, request: Request, db: Annotated[Session, Depends(get_db)]) -> LoginResponse:
-  """Log in to the web app and start a session.
+  """Log in with username and password and start a session (web and Android app).
 
   Args:
     req: Username and password.
@@ -271,7 +274,7 @@ def login(req: LoginRequest, request: Request, db: Annotated[Session, Depends(ge
     db: Database session.
 
   Returns:
-    The new session.
+    The session token, its expiry and the user's profile.
   """
   user = check_credentials(db, req.username, req.password)
   if user is None:
@@ -287,7 +290,7 @@ def start_session(db: Session, user: UserModel) -> LoginResponse:
     user: The user, whose identity has been checked.
 
   Returns:
-    The session token and the user's profile.
+    The session token, its expiry and the user's profile.
   """
   token = new_session_token()
   now = datetime.now(UTC)
@@ -309,7 +312,7 @@ def start_session(db: Session, user: UserModel) -> LoginResponse:
 
 @router.post('/logout', status_code=204)
 def logout(request: Request, db: Annotated[Session, Depends(get_db)]) -> Response:
-  """End the web app session making this request.
+  """End the session making this request; does nothing without one.
 
   Args:
     request: The current request.

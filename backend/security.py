@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Georges Toth
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Password hashing, credential caching and session tokens."""
+"""Password hashing, credential caching, session tokens and API keys."""
 
 import hashlib
 import hmac
@@ -47,7 +47,7 @@ def verify_password(password: str, password_hash: str) -> bool:
 
 
 def needs_rehash(password_hash: str) -> bool:
-  """True for argon2 hashes with outdated parameters.
+  """True for hashes with outdated argon2 parameters, or that are no argon2 hashes.
 
   Args:
     password_hash: The stored argon2 hash.
@@ -68,12 +68,12 @@ DUMMY_HASH = hash_password('dummy-password-for-timing')
 class CredentialCache:
   """Remembers recently verified Basic-auth credentials for a few minutes.
 
-  The Android app sends username/password with every request; running argon2 for each of
-  them would make every list page cost tens of milliseconds of CPU. Entries are keyed by
+  Clients with HTTP Basic send username and password with every request; running argon2 for
+  each of them would cost tens of milliseconds of CPU. Entries are keyed by
   the stored hash, so changing or resetting a password invalidates them immediately.
 
   Args:
-    ttl_seconds: How long an entry counts.
+    ttl_seconds: How long a verified password is remembered, in seconds.
   """
 
   def __init__(self, ttl_seconds: float = 300.0) -> None:
@@ -119,7 +119,7 @@ credential_cache = CredentialCache()
 
 
 def new_session_token() -> str:
-  """A new random web app session token.
+  """A new random session token for the web or Android app.
 
   Returns:
     The token.
@@ -152,7 +152,7 @@ def new_api_key() -> NewApiKey:
   """A new random API key.
 
   Returns:
-    The key.
+    The key and what is stored of it.
   """
   key_id, secret = (''.join(secrets.choice(_KEY_ALPHABET) for _ in range(n)) for n in (12, 43))
   return NewApiKey(token=f'lck_{key_id}_{secret}', key_id=key_id, secret_hash=token_digest(secret))

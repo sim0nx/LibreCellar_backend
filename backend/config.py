@@ -17,13 +17,16 @@ CONFIG_FILE = Path(os.getenv('LIBRECELLAR_CONFIG', PROJECT_DIR / 'config.yaml'))
 
 
 def _load_config(path: Path) -> dict[str, Any]:
-  """The settings in `path`, or none when the file does not exist.
+  """The settings in `path`; empty when the file does not exist.
 
   Args:
     path: The settings file.
 
   Returns:
-    The settings.
+    The settings by section.
+
+  Raises:
+    TypeError: If the file is not a mapping.
   """
   if not path.is_file():
     return {}
@@ -60,7 +63,7 @@ class OidcSettings:
     client_id: Id of this server at the provider.
     client_secret: Secret of this server at the provider.
     redirect_uri: Callback address, registered at the provider.
-    scopes: What to ask the provider for.
+    scopes: Scopes to ask the provider for; `openid` is always one of them.
     display_name: Name on the login button.
   """
 
@@ -76,11 +79,14 @@ def _https_url(name: str, value: object) -> str:
   """Check an address from the settings: https, or plain http on this machine for development.
 
   Args:
-    name: Name of the setting.
+    name: Name of the setting in the `oidc` section, for the error message.
     value: The configured value.
 
   Returns:
-    The address.
+    The address, unchanged.
+
+  Raises:
+    ValueError: If it is anything else.
   """
   url = urlsplit(value) if isinstance(value, str) else None
   if url is None or url.hostname is None or not (url.scheme == 'https' or (url.scheme == 'http' and url.hostname in {'localhost', '127.0.0.1'})):
@@ -93,10 +99,14 @@ def _oidc_settings(raw: object) -> OidcSettings | None:
   """The `oidc` section, or None when it is missing or not enabled.
 
   Args:
-    raw: The section as read from the file.
+    raw: The section as read from the file, None if missing.
 
   Returns:
-    The settings, or None.
+    The checked settings, or None.
+
+  Raises:
+    TypeError: If the section is not a mapping.
+    ValueError: If a setting is missing, unknown or not usable.
   """
   if raw is None:
     return None

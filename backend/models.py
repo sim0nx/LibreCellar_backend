@@ -36,7 +36,7 @@ class Base(DeclarativeBase):
   """Declarative base of all tables, with deterministic constraint names.
 
   Attributes:
-    metadata: Collects the tables.
+    metadata: Definitions of all tables; also names their constraints.
   """
 
   metadata = MetaData(naming_convention=NAMING_CONVENTION)
@@ -56,7 +56,7 @@ class SharePermission(enum.StrEnum):
 
   Attributes:
     READ: May look only.
-    WRITE: May change everything in the collection.
+    WRITE: May also add, change and delete everything in the collection.
   """
 
   READ = 'read'
@@ -72,17 +72,17 @@ class UserModel(Base):
   Attributes:
     id: Primary key.
     username: Name to log in with.
-    password_hash: argon2 hash, if the user has a password.
+    password_hash: argon2 hash; None if the user has no password.
     is_admin: May manage users.
     is_active: May log in.
-    awaiting_approval: New account no admin has enabled yet.
-    default_owner_id: Whose collection new entries go to.
-    default_location_id: The rack the apps show first.
+    awaiting_approval: New account from an OIDC login that no admin has enabled yet.
+    default_owner_id: Id of the user whose collection new entries go to; None for the own one.
+    default_location_id: Id of the rack the apps show first, if one is chosen.
     first_name: First name.
     last_name: Last name.
     email: E-mail address.
     created_at: When it was created (UTC).
-    last_activity_at: Last authenticated request (UTC).
+    last_activity_at: Last authenticated request (UTC, to the minute); None if there was none.
   """
 
   __tablename__ = 'users'
@@ -110,14 +110,14 @@ class UserModel(Base):
 
 
 class UserSessionModel(Base):
-  """A login of the web app; the client holds a random token, only its SHA-256 is stored.
+  """A login of the web or Android app; the client holds a random token, only its SHA-256 is stored.
 
   Attributes:
     id: Primary key.
     user_id: The user it belongs to.
     token_hash: SHA-256 of the token.
-    created_at: When it was created (UTC).
-    expires_at: End of validity (UTC).
+    created_at: When the user logged in (UTC).
+    expires_at: End of validity (UTC); moves on while the login is in use.
   """
 
   __tablename__ = 'user_sessions'
@@ -135,13 +135,13 @@ class ApiKeyModel(Base):
   Attributes:
     id: Primary key.
     user_id: The user it belongs to.
-    name: Its name.
+    name: Name the user gave it.
     key_id: Public part of the key.
     secret_hash: SHA-256 of the secret part.
     can_write: May change data, not only read it.
     created_at: When it was created (UTC).
-    expires_at: End of validity (UTC).
-    last_used_at: Last request with it (UTC).
+    expires_at: End of validity (UTC); None if it never expires.
+    last_used_at: Last request with it (UTC, to the minute); None if there was none.
   """
 
   __tablename__ = 'api_keys'
@@ -164,8 +164,8 @@ class OidcIdentityModel(Base):
   Attributes:
     id: Primary key.
     user_id: The user it belongs to.
-    issuer: The provider.
-    subject: The person's id at the provider.
+    issuer: The provider's issuer address.
+    subject: The user's id at the provider.
     created_at: When it was created (UTC).
   """
 
@@ -184,13 +184,13 @@ class OidcTicketModel(Base):
 
   Attributes:
     token_hash: SHA-256 of the ticket.
-    issuer: The provider.
-    subject: The person's id at the provider.
-    email: E-mail address, if verified.
-    username: Username at the provider.
+    issuer: The provider's issuer address.
+    subject: The user's id at the provider.
+    email: E-mail address, only if the provider has verified it.
+    username: Username at the provider, if it sends one.
     first_name: First name.
     last_name: Last name.
-    attempts: Passwords tried so far.
+    attempts: Passwords tried so far to connect a local account.
     expires_at: End of validity (UTC).
   """
 
@@ -204,7 +204,7 @@ class OidcTicketModel(Base):
   username: Mapped[str | None] = mapped_column(String(64), nullable=True)
   first_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
   last_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
-  # Wrong passwords entered while connecting a local account
+  # Passwords entered while connecting a local account; more than a few are refused
   attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
   expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
@@ -214,10 +214,10 @@ class CollectionShareModel(Base):
 
   Attributes:
     id: Primary key.
-    owner_id: Who shares.
-    grantee_id: Who gets access.
-    permission: What they may do.
-    created_at: When it was created (UTC).
+    owner_id: The user who shares their collection.
+    grantee_id: The user who gets access.
+    permission: What the grantee may do.
+    created_at: When it was created (UTC); changing the permission keeps it.
   """
 
   __tablename__ = 'collection_shares'
@@ -242,7 +242,7 @@ class ImageModel(Base):
   """An uploaded bottle picture, stored under IMAGE_DIR/<owner id>/<filename>.
 
   Attributes:
-    filename: File name.
+    filename: File name, generated when uploading.
     owner_id: The user whose collection it belongs to.
     uploaded_at: When it was uploaded (UTC).
   """
@@ -268,22 +268,22 @@ class WineModel(Base):
     producer: The winery.
     wine_type: RED, WHITE, ROSE, SPARKLING, DESSERT or FORTIFIED.
     purchase_date: Day of purchase (yyyy-MM-dd).
-    alcohol_percent: Alcohol by volume.
+    alcohol_percent: Alcohol by volume, in percent.
     size: Bottle size, e.g. "0.75L".
-    tasting_rating: Stars, 1 to 5.
+    tasting_rating: Stars, 1 to 5; None if not rated.
     comments: Tasting notes.
-    purchase_price: Price of a bottle.
+    purchase_price: Price of one bottle.
     currency: Currency of the price (ISO 4217).
-    purchase_location: Name of the merchant.
-    photo_url: File name of the front picture.
-    photo_back_url: File name of the back label picture.
+    purchase_location: Name of the merchant, as text (no link to the merchant entry).
+    photo_url: File name of the uploaded front picture, or `preset_...` for a picture built into the Android app.
+    photo_back_url: File name of the uploaded back label picture.
     barcode: Barcode on the bottle.
     price_tier: CHEAP, NORMAL, MEDIUM, EXPENSIVE or VERY_EXPENSIVE.
     quantity: Bottles in stock.
-    location_id: The rack, if placed in one.
-    slot_row: Row in the rack, from 0.
-    slot_column: Slot in the row, from 0.
-    slot_label: Place in the rack as shown to users.
+    location_id: Id of the rack, if placed in one.
+    slot_row: Row in the rack, from 0; None without a slot.
+    slot_column: Slot in the row, from 0; None without a slot.
+    slot_label: The slot as shown to users, e.g. "Row 1, Slot 2".
   """
 
   __tablename__ = 'wines'
@@ -328,8 +328,8 @@ class CellarLocationModel(Base):
     rows: Number of rows.
     columns: Slots per row.
     description: Free text.
-    temperature_celsius: Temperature.
-    humidity_percent: Relative humidity.
+    temperature_celsius: Temperature, in degrees Celsius.
+    humidity_percent: Relative humidity, in percent.
     color_hex: Colour in the apps, e.g. "#58111A".
   """
 
@@ -360,7 +360,7 @@ class SupplierModel(Base):
     city: City.
     country: Country.
     notes: Free text.
-    type: Kind of merchant.
+    type: Kind of merchant, "Wine Merchant" by default.
     date_added: Day it was added (yyyy-MM-dd).
   """
 
@@ -390,8 +390,8 @@ class GrapeModel(Base):
 
   Attributes:
     id: Primary key.
-    owner_id: The user whose collection it belongs to.
-    name: Its name.
+    owner_id: The user whose list it is on.
+    name: Name of the grape variety.
     color: RED or WHITE.
   """
 
@@ -411,8 +411,8 @@ class Wine(BaseModel):
   """A wine as sent and received by the API.
 
   Attributes:
-    model_config: Can be read from database rows.
-    id: Id, chosen by the client.
+    model_config: Lets the schema be read from database rows.
+    id: Id, chosen by the client when creating it.
     name: Its name.
     vintage: Year.
     country: Country.
@@ -421,22 +421,22 @@ class Wine(BaseModel):
     producer: The winery.
     wine_type: RED, WHITE, ROSE, SPARKLING, DESSERT or FORTIFIED.
     purchase_date: Day of purchase (yyyy-MM-dd).
-    alcohol_percent: Alcohol by volume.
+    alcohol_percent: Alcohol by volume, in percent.
     size: Bottle size, e.g. "0.75L".
-    tasting_rating: Stars, 1 to 5.
+    tasting_rating: Stars, 1 to 5; None if not rated.
     comments: Tasting notes.
-    purchase_price: Price of a bottle.
+    purchase_price: Price of one bottle.
     currency: Currency of the price (ISO 4217).
-    purchase_location: Name of the merchant.
-    photo_url: File name of the front picture.
-    photo_back_url: File name of the back label picture.
+    purchase_location: Name of the merchant, as text (no link to the merchant entry).
+    photo_url: File name of the uploaded front picture, or `preset_...` for a picture built into the Android app.
+    photo_back_url: File name of the uploaded back label picture.
     barcode: Barcode on the bottle.
     price_tier: CHEAP, NORMAL, MEDIUM, EXPENSIVE or VERY_EXPENSIVE.
     quantity: Bottles in stock.
-    location_id: The rack, if placed in one.
-    slot_row: Row in the rack, from 0.
-    slot_column: Slot in the row, from 0.
-    slot_label: Place in the rack as shown to users.
+    location_id: Id of the rack, if placed in one.
+    slot_row: Row in the rack, from 0; None without a slot.
+    slot_column: Slot in the row, from 0; None without a slot.
+    slot_label: The slot as shown to users, e.g. "Row 1, Slot 2".
   """
 
   model_config = ConfigDict(from_attributes=True)
@@ -473,14 +473,14 @@ class CellarLocation(BaseModel):
   """A cellar rack as sent and received by the API.
 
   Attributes:
-    model_config: Can be read from database rows.
-    id: Id, chosen by the client.
+    model_config: Lets the schema be read from database rows.
+    id: Id, chosen by the client when creating it.
     name: Its name.
     rows: Number of rows.
     columns: Slots per row.
     description: Free text.
-    temperature_celsius: Temperature.
-    humidity_percent: Relative humidity.
+    temperature_celsius: Temperature, in degrees Celsius.
+    humidity_percent: Relative humidity, in percent.
     color_hex: Colour in the apps, e.g. "#58111A".
   """
 
@@ -500,8 +500,8 @@ class Supplier(BaseModel):
   """A merchant as sent and received by the API.
 
   Attributes:
-    model_config: Can be read from database rows.
-    id: Id, chosen by the client.
+    model_config: Lets the schema be read from database rows.
+    id: Id, chosen by the client when creating it.
     name: Its name.
     contact_name: Contact person.
     email: E-mail address.
@@ -510,7 +510,7 @@ class Supplier(BaseModel):
     city: City.
     country: Country.
     notes: Free text.
-    type: Kind of merchant.
+    type: Kind of merchant, "Wine Merchant" by default.
     date_added: Day it was added (yyyy-MM-dd).
   """
 
@@ -534,10 +534,10 @@ class AssignSlotRequest(BaseModel):
   """Place a wine in a rack slot, or take it out of its rack.
 
   Attributes:
-    wine_id: The wine.
-    location_id: The rack; None takes the wine out of its rack.
-    slot_row: Row in the rack, from 0.
-    slot_column: Slot in the row, from 0.
+    wine_id: Id of the wine.
+    location_id: Id of the rack; None takes the wine out of its rack.
+    slot_row: Row in the rack, from 0; None for no particular slot.
+    slot_column: Slot in the row, from 0; None for no particular slot.
   """
 
   wine_id: str
@@ -547,12 +547,12 @@ class AssignSlotRequest(BaseModel):
 
 
 class InventoryChangeResponse(BaseModel):
-  """Result of adding bottles of a wine.
+  """Result of adding a bottle of a wine.
 
   Attributes:
-    wine_id: The wine.
+    wine_id: Id of the wine.
     previous_quantity: Bottles before.
-    remaining_quantity: Bottles now.
+    remaining_quantity: Bottles now in stock.
     message: What happened, as text.
   """
 
@@ -566,9 +566,9 @@ class DecrementInventoryResponse(BaseModel):
   """Result of taking a bottle of a wine.
 
   Attributes:
-    wine_id: The wine.
+    wine_id: Id of the wine.
     previous_quantity: Bottles before.
-    remaining_quantity: Bottles now.
+    remaining_quantity: Bottles now in stock.
     message: What happened, as text.
   """
 
@@ -582,8 +582,8 @@ class ImageUploadResponse(BaseModel):
   """A stored bottle picture: its file name and the URL to fetch it.
 
   Attributes:
-    filename: File name.
-    url: Address of the picture.
+    filename: File name, for the wine's `photo_url` or `photo_back_url`.
+    url: Path to fetch it from, e.g. "/api/images/<filename>".
   """
 
   filename: str
@@ -645,15 +645,15 @@ class UserInfo(BaseModel):
   Attributes:
     username: Name to log in with.
     is_admin: May manage users.
-    default_collection: Owner of the collection new entries go to.
-    default_location: The rack the apps show first.
+    default_collection: Username of the owner of the collection new entries go to.
+    default_location: Id of the rack the apps show first; None if none is chosen or it is no longer visible.
     first_name: First name.
     last_name: Last name.
     email: E-mail address.
-    has_password: Can log in with a password.
-    oidc_connected: Can log in through the OIDC provider.
+    has_password: Can log in with a password; False if only through the OIDC provider.
+    oidc_connected: Connected with a login at the OIDC provider.
     created_at: When it was created (UTC).
-    last_activity_at: Last authenticated request (UTC).
+    last_activity_at: Last authenticated request (UTC, to the minute); None if there was none.
   """
 
   username: str
@@ -691,7 +691,7 @@ class AccountDeletion(BaseModel):
   """Request to delete the own account.
 
   Attributes:
-    password: The password, to confirm.
+    password: The password, to confirm; None if the account has none.
   """
 
   # Confirms deleting the account and everything in it; none for accounts without a password
@@ -699,7 +699,7 @@ class AccountDeletion(BaseModel):
 
 
 class LoginRequest(BaseModel):
-  """Web app login credentials.
+  """Login credentials of the web or Android app.
 
   Attributes:
     username: The username.
@@ -711,11 +711,11 @@ class LoginRequest(BaseModel):
 
 
 class LoginResponse(BaseModel):
-  """A new web app session: bearer token, its expiry and the user profile.
+  """A new session of the web or Android app: bearer token, its expiry and the user profile.
 
   Attributes:
     token: The bearer token.
-    expires_at: End of validity (UTC).
+    expires_at: End of validity (UTC); moves on while the login is in use.
     user: The user's profile.
   """
 
@@ -738,7 +738,7 @@ class LoginMethods(BaseModel):
   """Ways to log in besides username and password.
 
   Attributes:
-    oidc: The OIDC provider, if set up.
+    oidc: The OIDC provider; None if not set up.
   """
 
   oidc: OidcProviderInfo | None = None
@@ -772,12 +772,12 @@ class OidcLinkRequest(BaseModel):
 
 
 class ApiKeyCreate(BaseModel):
-  """A new API key.
+  """Request for a new API key.
 
   Attributes:
-    name: Its name.
+    name: Name to recognise it by.
     can_write: May change data, not only read it.
-    expires_at: End of validity (UTC).
+    expires_at: End of validity, with a time zone; None if it never expires.
   """
 
   name: str = Field(min_length=1, max_length=100)
@@ -789,13 +789,13 @@ class ApiKeyInfo(BaseModel):
   """An API key as shown to its owner; the key itself cannot be shown again.
 
   Attributes:
-    model_config: Can be read from database rows.
+    model_config: Lets the schema be read from database rows.
     key_id: Public part of the key.
-    name: Its name.
+    name: Name the user gave it.
     can_write: May change data, not only read it.
     created_at: When it was created (UTC).
-    expires_at: End of validity (UTC).
-    last_used_at: Last request with it (UTC).
+    expires_at: End of validity (UTC); None if it never expires.
+    last_used_at: Last request with it (UTC, to the minute); None if there was none.
   """
 
   model_config = ConfigDict(from_attributes=True)
@@ -822,8 +822,8 @@ class UserStats(BaseModel):
   """Size of a user's collection, shown in user administration.
 
   Attributes:
-    wines: Number of wines.
-    bottles: Number of bottles.
+    wines: Number of wine entries, also those without bottles left.
+    bottles: Number of bottles in stock.
     racks: Number of racks.
     merchants: Number of merchants.
   """
@@ -844,11 +844,11 @@ class AdminUserView(BaseModel):
     email: E-mail address.
     is_admin: May manage users.
     is_active: May log in.
-    awaiting_approval: New account no admin has enabled yet.
-    has_password: Can log in with a password.
-    oidc_connected: Can log in through the OIDC provider.
+    awaiting_approval: New account from an OIDC login that no admin has enabled yet.
+    has_password: Can log in with a password; False if only through the OIDC provider.
+    oidc_connected: Connected with a login at the OIDC provider.
     created_at: When it was created (UTC).
-    last_activity_at: Last authenticated request (UTC).
+    last_activity_at: Last authenticated request (UTC, to the minute); None if there was none.
     stats: Size of the collection.
   """
 
@@ -899,7 +899,7 @@ class DefaultCollectionUpdate(BaseModel):
   """Choice of the collection that receives new entries.
 
   Attributes:
-    owner: Username of the owner; None for the own collection.
+    owner: Username of the owner; None (or the own name) for the own collection.
   """
 
   owner: str | None = None  # None or own username: the user's own collection
@@ -939,7 +939,7 @@ class PasswordChange(BaseModel):
   """Change of the own password.
 
   Attributes:
-    current_password: The current password, if there is one.
+    current_password: The current password; None if the account has none yet.
     new_password: The new password.
   """
 
@@ -949,7 +949,7 @@ class PasswordChange(BaseModel):
 
 
 class ShareUpdate(BaseModel):
-  """New access level of an existing share.
+  """Access level to grant, for a new or an existing share.
 
   Attributes:
     permission: What the user may do.
@@ -969,7 +969,7 @@ class Share(BaseModel):
 
   username: str
   permission: SharePermission
-  created_at: datetime
+  created_at: UtcDatetime
 
 
 class Collection(BaseModel):
@@ -988,7 +988,7 @@ class Grape(BaseModel):
   """A grape variety in the user's list.
 
   Attributes:
-    model_config: Can be read from database rows.
+    model_config: Lets the schema be read from database rows.
     name: Its name.
     color: RED or WHITE.
   """

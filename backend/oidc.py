@@ -9,7 +9,7 @@ import enum
 import hashlib
 import hmac
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx2
@@ -33,9 +33,9 @@ class ErrorCode(enum.StrEnum):
   Attributes:
     UNAVAILABLE: The provider cannot be reached.
     PROVIDER: The provider gave an unexpected answer.
-    INVALID: The ID token is not valid.
+    INVALID: The ID token or the userinfo answer is not valid.
     DENIED: Cancelled or refused at the provider.
-    STATE: Not the login this browser started, or too late.
+    STATE: Not a login this browser started, or it took too long.
   """
 
   UNAVAILABLE = 'provider_unavailable'
@@ -49,7 +49,7 @@ class OidcError(Exception):
   """The login failed.
 
   Args:
-    code: Safe to show to the user.
+    code: The reason, safe to show to the user.
     message: Details, for the log only.
   """
 
@@ -63,12 +63,12 @@ class OidcClaims:
   """Who logged in at the provider. `email` is only set when the provider has verified it.
 
   Attributes:
-    issuer: The provider.
-    subject: The person's id at the provider.
-    email: E-mail address, if verified.
-    username: Username at the provider.
-    first_name: First name.
-    last_name: Last name.
+    issuer: The provider's issuer address, as configured.
+    subject: The user's id at the provider; never changes.
+    email: E-mail address, only if the provider has verified it.
+    username: Username at the provider, if it sends one.
+    first_name: First name, if the provider sends it.
+    last_name: Last name, if the provider sends it.
   """
 
   issuer: str
@@ -106,7 +106,7 @@ def _text(claims: dict[str, Any], name: str, max_length: int) -> str | None:
 
 
 class OidcClient:
-  """The configured provider.
+  """The connection to an OpenID Connect provider.
 
   Args:
     settings: Settings of the provider.
@@ -114,8 +114,9 @@ class OidcClient:
 
   def __init__(self, settings: OidcSettings) -> None:
     self.settings = settings
-    app = OAuth().register(
+    self.app = OAuth().register(
       'librecellar',
+      client_cls=StarletteOAuth2App,
       client_id=settings.client_id,
       client_secret=settings.client_secret,
       server_metadata_url=f'{settings.issuer.rstrip("/")}/.well-known/openid-configuration',
@@ -123,7 +124,6 @@ class OidcClient:
       issuer=settings.issuer,
       client_kwargs={'scope': ' '.join(settings.scopes), 'code_challenge_method': 'S256', 'timeout': 10},
     )
-    self.app = cast('StarletteOAuth2App', app)
 
   async def redirect_to_provider(self, request: Request) -> RedirectResponse:
     """Start a login; the session cookie keeps state, nonce and PKCE verifier.
@@ -132,7 +132,10 @@ class OidcClient:
       request: The current request.
 
     Returns:
-      The redirect.
+      The redirect to the provider's login page.
+
+    Raises:
+      OidcError: If the provider cannot be reached or its answer is not usable.
     """
     try:
       return await self.app.authorize_redirect(request, self.settings.redirect_uri)

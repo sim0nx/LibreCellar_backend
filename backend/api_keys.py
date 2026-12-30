@@ -32,7 +32,7 @@ def list_api_keys(user: Annotated[UserModel, Depends(authenticate)], db: Annotat
     db: Database session.
 
   Returns:
-    The keys.
+    The keys' details, without the keys themselves.
   """
   keys = db.scalars(select(ApiKeyModel).where(ApiKeyModel.user_id == user.id).order_by(ApiKeyModel.created_at.desc(), ApiKeyModel.id.desc()))
   return [ApiKeyInfo.model_validate(k) for k in keys]
@@ -48,7 +48,7 @@ def create_api_key(req: ApiKeyCreate, user: Annotated[UserModel, Depends(authent
     db: Database session.
 
   Returns:
-    The key.
+    The key's details and, only this once, the key itself.
   """
   if req.expires_at is not None and req.expires_at <= datetime.now(UTC):
     raise HTTPException(status_code=422, detail='The expiry date must be in the future')
@@ -73,7 +73,7 @@ def delete_api_key(key_id: str, user: Annotated[UserModel, Depends(authenticate)
   """Delete an own API key; it stops working at once.
 
   Args:
-    key_id: Public part of the key.
+    key_id: Public part of the key, see `ApiKeyInfo`.
     user: The authenticated user.
     db: Database session.
 

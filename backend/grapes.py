@@ -44,7 +44,7 @@ def _in_use(db: Session, user: UserModel) -> set[str]:
     user: The authenticated user.
 
   Returns:
-    The grape names.
+    The casefolded grape names.
   """
   owner_ids = list(access_map(db, user))
   varietals = db.scalars(select(WineModel.varietal).where(WineModel.owner_id.in_(owner_ids), WineModel.varietal.is_not(None)))
@@ -72,7 +72,7 @@ def get_grapes(user: Annotated[UserModel, Depends(authenticate_data)], db: Annot
     db: Database session.
 
   Returns:
-    The grapes.
+    The grapes; own ones by name.
   """
   return _rows(db, user) or DEFAULTS
 
@@ -93,7 +93,7 @@ def put_grapes(
     db: Database session.
 
   Returns:
-    The new list.
+    The saved list, or the defaults if it is empty.
   """
   seen: set[str] = set()
   for g in grapes:

@@ -84,7 +84,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
   """Apply pending database migrations on startup (unless LIBRECELLAR_AUTO_MIGRATE=0).
 
   Args:
-    _app: The application.
+    _app: The application (not used).
 
   Yields:
     Nothing; the application runs while suspended here.
@@ -105,7 +105,7 @@ class LibreCellarApp(FastAPI):
     """The OpenAPI description, without the `Args`, `Returns`, ... sections of the docstrings.
 
     Returns:
-      The description.
+      The OpenAPI schema.
     """
     schema = super().openapi()
     _drop_docstring_sections(schema)
@@ -188,7 +188,10 @@ def _check_location(db: Session, owner_id: int, location_id: str | None) -> None
   Args:
     db: Database session.
     owner_id: User id of the wine's collection.
-    location_id: Id of the cellar rack, if any.
+    location_id: Id of the cellar rack; None is always fine.
+
+  Raises:
+    HTTPException: 404 if the rack does not exist or is in another collection.
   """
   if location_id is None:
     return
@@ -211,6 +214,9 @@ def _target_owner(db: Session, user: UserModel, owner: str | None, location_id: 
 
   Returns:
     The owner of that collection.
+
+  Raises:
+    HTTPException: 404 if `owner` is unknown or not visible, 403 if their collection is read-only.
   """
   if owner not in {None, ''}:
     return resolve_owner(db, user, owner, write=True)
@@ -230,7 +236,7 @@ def _out[S: BaseModel](schema: type[S], row: OwnedModel, amap: dict[int, Access]
   """Serialize a row together with its collection owner and the caller's access level.
 
   Args:
-    schema: Schema of the result.
+    schema: Schema of the returned entry.
     row: The entry.
     amap: Collections the user can see, see `access_map`.
 
@@ -257,14 +263,14 @@ def _list[M: (WineModel, CellarLocationModel, SupplierModel), S: BaseModel](
   Args:
     db: Database session.
     user: The authenticated user.
-    model: The table.
-    schema: Schema of the result.
-    owner: Username of the only collection wanted, or none for all.
+    model: Table of the entries.
+    schema: Schema of the returned entries.
+    owner: Username of the only collection wanted, or None for all.
     page: Page number, from 1.
     limit: Entries per page.
 
   Returns:
-    The entries of the page.
+    The entries of the page, ordered by id.
   """
   amap = access_map(db, user)
   owner_ids = list(amap)
@@ -286,12 +292,15 @@ def _upsert[M: (WineModel, CellarLocationModel, SupplierModel)](
   Args:
     db: Database session.
     user: The authenticated user.
-    model: The table.
+    model: Table of the entry.
     payload: The entry as sent by the client.
-    owner: Owner of the collection a new entry goes to.
+    owner: Owner of the collection a new entry goes to; an existing one stays where it is.
 
   Returns:
     The new or changed row, not committed yet.
+
+  Raises:
+    HTTPException: 409 if the id exists in a collection the user cannot see, 403 if it is in a read-only one.
   """
   existing = db.get(model, payload.id)
   if existing:
@@ -324,7 +333,7 @@ def _get_owned[M: (WineModel, CellarLocationModel, SupplierModel)](
 
   Args:
     db: Database session.
-    model: The table.
+    model: Table of the entry.
     id: Primary key of the row.
     user: The user making the request.
     write: Whether the user needs write access.
@@ -354,6 +363,8 @@ def _photos(wine: WineModel | None) -> set[str]:
 def _adopt_image(db: Session, user: UserModel, wine: WineModel) -> None:
   """Move pictures into the wine's collection so everyone who sees the wine sees them.
 
+  Pictures in collections the user may not change stay where they are.
+
   Args:
     db: Database session.
     user: The authenticated user.
@@ -374,7 +385,7 @@ def _adopt_image(db: Session, user: UserModel, wine: WineModel) -> None:
 
 
 def _drop_image_if_unused(db: Session, filename: str | None) -> None:
-  """Delete an uploaded picture once no wine refers to it any more.
+  """Delete an uploaded picture if no wine refers to it any more; the caller commits.
 
   Args:
     db: Database session.
@@ -466,13 +477,13 @@ def search_users(
   """Returns only usernames, for autocompletion when sharing a collection.
 
   Args:
-    q: Beginning of the username.
+    q: Beginning of the username, in any capitals.
     user: The authenticated user.
     db: Database session.
     limit: Most usernames to return.
 
   Returns:
-    Matching usernames.
+    Matching usernames in alphabetical order, without the own one and disabled accounts.
   """
   escaped = q.lower().replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
   return list(
@@ -524,13 +535,13 @@ def put_share(
   """Invite `username` to the collection, or change their permission.
 
   Args:
-    username: The user to invite.
+    username: The user who gets access.
     req: The permission to grant.
     user: The authenticated user.
     db: Database session.
 
   Returns:
-    The share.
+    The new or changed share.
   """
   grantee = db.scalar(select(UserModel).where(UserModel.username == username, UserModel.is_active.is_(True)))
   if grantee is None:
@@ -634,7 +645,7 @@ def get_wines(
     db: Database session.
     page: Page number, from 1.
     limit: Entries per page.
-    owner: Username of a collection's owner; none for the default described above.
+    owner: Username of the owner whose collection to look in; None for all visible collections.
 
   Returns:
     The wines of the page.
@@ -671,10 +682,10 @@ def get_wine_by_barcode(
     barcode: The barcode.
     user: The authenticated user.
     db: Database session.
-    owner: Username of a collection's owner; none for the default described above.
+    owner: Username of the owner whose collection to look in; None for all visible collections.
 
   Returns:
-    The wine.
+    The wine; among several own (or several shared) ones, the one with the lowest id.
   """
   amap = access_map(db, user)
   owner_ids = list(amap)
@@ -683,7 +694,7 @@ def get_wine_by_barcode(
   wine = db.scalar(
     select(WineModel)
     .where(WineModel.barcode == barcode, WineModel.owner_id.in_(owner_ids))
-    # Prefer the user's own bottle, then writable shared ones
+    # Prefer the user's own bottle
     .order_by(WineModel.owner_id != user.id, WineModel.id)
     .limit(1)
   )
@@ -702,13 +713,13 @@ def create_wine(
   """Create a wine, or update it if its id already exists.
 
   Args:
-    wine: The wine.
+    wine: The wine; an existing one with its id is overwritten and stays in its collection.
     user: The authenticated user.
     db: Database session.
-    owner: Username of a collection's owner; none for the default described above.
+    owner: Username of the owner whose collection a new entry goes to; None for the default, see `_target_owner`.
 
   Returns:
-    The wine.
+    The saved wine.
   """
   target = _target_owner(db, user, owner, wine.location_id)
   old_photos = _photos(db.get(WineModel, wine.id))
@@ -728,12 +739,12 @@ def update_wine(
 
   Args:
     id: Id of the wine.
-    wine: Its new details.
+    wine: Its new details; the id in them is ignored.
     user: The authenticated user.
     db: Database session.
 
   Returns:
-    The wine.
+    The changed wine.
   """
   existing = _get_owned(db, WineModel, id, user, write=True, not_found='Wine not found')
   _check_location(db, existing.owner_id, wine.location_id)
@@ -770,7 +781,7 @@ def decrement_inventory(
   user: Annotated[UserModel, Depends(authenticate_data)],
   db: Annotated[Session, Depends(get_db)],
 ) -> DecrementInventoryResponse:
-  """Take one bottle; the last one also frees its rack slot.
+  """Take one bottle, if there is one; without bottles the wine leaves its rack.
 
   Args:
     wine_id: Id of the wine.
@@ -839,7 +850,7 @@ def get_locations(
     db: Database session.
     page: Page number, from 1.
     limit: Entries per page.
-    owner: Username of a collection's owner; none for the default described above.
+    owner: Username of the owner whose collection to look in; None for all visible collections.
 
   Returns:
     The racks of the page.
@@ -880,13 +891,13 @@ def create_location(
   """Create a cellar rack, or update it if its id already exists.
 
   Args:
-    loc: The cellar rack.
+    loc: The rack; an existing one with its id is overwritten and stays in its collection.
     user: The authenticated user.
     db: Database session.
-    owner: Username of a collection's owner; none for the default described above.
+    owner: Username of the owner whose collection a new entry goes to; None for the default, see `_target_owner`.
 
   Returns:
-    The rack.
+    The saved rack.
   """
   row = _upsert(db, user, CellarLocationModel, loc, _target_owner(db, user, owner))
   return _save(db, user, row, CellarLocationOut)
@@ -903,12 +914,12 @@ def update_location(
 
   Args:
     id: Id of the rack.
-    loc: Its new details.
+    loc: Its new details; the id in them is ignored.
     user: The authenticated user.
     db: Database session.
 
   Returns:
-    The rack.
+    The changed rack.
   """
   existing = _get_owned(
     db,
@@ -970,13 +981,13 @@ def assign_slot(
   the old rack or `unassigned`).
 
   Args:
-    id: Id of the rack.
+    id: Id of the rack; ignored when the wine leaves its rack.
     req: The wine and its new place.
     user: The authenticated user.
     db: Database session.
 
   Returns:
-    The wine.
+    The changed wine.
   """
   if req.location_id is not None and req.location_id != id:
     raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail='location_id does not match the rack in the URL')
@@ -1011,7 +1022,7 @@ def get_suppliers(
     db: Database session.
     page: Page number, from 1.
     limit: Entries per page.
-    owner: Username of a collection's owner; none for the default described above.
+    owner: Username of the owner whose collection to look in; None for all visible collections.
 
   Returns:
     The merchants of the page.
@@ -1045,13 +1056,13 @@ def create_supplier(
   """Create a merchant, or update it if its id already exists.
 
   Args:
-    sup: The merchant.
+    sup: The merchant; an existing one with its id is overwritten and stays in its collection.
     user: The authenticated user.
     db: Database session.
-    owner: Username of a collection's owner; none for the default described above.
+    owner: Username of the owner whose collection a new entry goes to; None for the default, see `_target_owner`.
 
   Returns:
-    The merchant.
+    The saved merchant.
   """
   if sup.date_added is None:
     # The server's local date, as before
@@ -1071,12 +1082,12 @@ def update_supplier(
 
   Args:
     id: Id of the merchant.
-    sup: Its new details.
+    sup: Its new details; the id in them is ignored.
     user: The authenticated user.
     db: Database session.
 
   Returns:
-    The merchant.
+    The changed merchant.
   """
   existing = _get_owned(db, SupplierModel, id, user, write=True, not_found='Merchant not found')
   for key, val in sup.model_dump(exclude={'id'}).items():
@@ -1123,7 +1134,7 @@ async def upload_image(
     file: The picture.
     user: The authenticated user.
     db: Database session.
-    owner: Username of a collection's owner; none for the default described above.
+    owner: Username of the owner whose collection the picture goes to; None for the user's default collection.
 
   Returns:
     File name and address of the picture.
@@ -1214,10 +1225,10 @@ def web_app(path: str) -> FileResponse:
   """Serves the built web app; unknown paths get index.html so client-side routes work.
 
   Args:
-    path: Path in the address bar.
+    path: Path of the URL, without the leading slash.
 
   Returns:
-    The file.
+    The requested file, or index.html.
   """
   if path.startswith('api/') or not FRONTEND_DIST.is_dir():
     raise HTTPException(status_code=404, detail='Not found')

@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Georges Toth
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx2
@@ -468,3 +469,10 @@ def test_api_description_has_no_code_documentation(client: TestClient) -> None:
   assert 'Create a wine, or update it if its id already exists.' in text
   for section in ('Args:', 'Returns:', 'Raises:', 'Yields:', 'Attributes:'):
     assert section not in text
+
+
+def test_shares_report_their_date_in_utc(client: TestClient) -> None:
+  created = client.put('/api/shares/bob', json={'permission': 'read'}, auth=auth('alice')).json()['created_at']
+  listed = client.get('/api/shares', auth=auth('alice')).json()[0]['created_at']
+  assert created == listed
+  assert datetime.fromisoformat(listed).tzinfo == UTC
